@@ -1,0 +1,15 @@
+# Tier triage for governance-by-savings reviews (draft process).
+# Paths are owned for review routing; consensus stays upstream-only.
+
+# Tier 3 — block-space policy (Tolerant-owned)
+/src/node/tolerant_*.cpp    @HansLove
+/src/node/tolerant_*.h      @HansLove
+/src/rpc/tolerant.cpp       @HansLove
+/doc/tolerant-*.md          @HansLove
+/test/functional/feature_tolerant_*.py @HansLove
+
+# Tier 2 — infrastructure touch points that often need a second look
+/src/wallet/                @HansLove
+/src/rpc/                   @HansLove
+/src/net*.cpp               @HansLove
+/src/net*.h                 @HansLove

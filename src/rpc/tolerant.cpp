@@ -171,10 +171,70 @@ static RPCMethod gettolerantpricing()
     };
 }
 
+//! Phase 2 scaffold: independent verification of a governance savings lock.
+//! Today this only validates argument shape and returns a draft status.
+//! Full checks (gettxout, descriptor/CLTV, BIP-322) land with Safe Hodling
+//! governance vaults. See doc/tolerant-governance.md.
+static RPCMethod verifygovlock()
+{
+    return RPCMethod{
+        "verifygovlock",
+        "Verify a governance-by-savings lock for a proposal (draft).\n"
+        "\nPhase 2 goal: confirm an unspent outpoint matches a published\n"
+        "descriptor/script with a CLTV unlock, and that a BIP-322 (or equivalent)\n"
+        "signature proves control for proposalRef. Phase 0–1 still use Safe Hodling\n"
+        "PoSD receipts; this RPC is not yet a complete verifier.\n",
+        {
+            {"proposal_ref", RPCArg::Type::STR, RPCArg::Optional::NO, "Stable proposal id (proposalRef)"},
+            {"txid", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Funding transaction id"},
+            {"vout", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Output index"},
+            {"descriptor", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Output descriptor or hex script"},
+            {"bip322_sig", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "BIP-322 signature (hex or base64)"},
+        },
+        RPCResult{
+            RPCResult::Type::OBJ, "", "",
+            {
+                {RPCResult::Type::STR, "status", "draft | invalid_args | verified (verified not yet implemented)"},
+                {RPCResult::Type::STR, "proposal_ref", "Echo of proposal_ref"},
+                {RPCResult::Type::STR, "detail", "Human-readable status"},
+            },
+        },
+        RPCExamples{
+            HelpExampleCli("verifygovlock", "\"2026-10-28-fee-floor\"") +
+            HelpExampleRpc("verifygovlock", "\"2026-10-28-fee-floor\"")
+        },
+        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
+            const std::string proposal_ref = request.params[0].get_str();
+            if (proposal_ref.empty() || proposal_ref.size() > 128) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "proposal_ref must be 1..128 characters");
+            }
+
+            UniValue result{UniValue::VOBJ};
+            result.pushKV("proposal_ref", proposal_ref);
+
+            const bool has_utxo = !request.params[1].isNull() && !request.params[2].isNull();
+            if (!has_utxo) {
+                result.pushKV("status", "draft");
+                result.pushKV("detail",
+                    "Lock outpoint not provided. Phase 2 will require txid+vout, descriptor, and a control proof. "
+                    "Until then use a Safe Hodling PoSD receipt (see doc/tolerant-governance.md).");
+                return result;
+            }
+
+            result.pushKV("status", "draft");
+            result.pushKV("detail",
+                "Arguments accepted; on-chain and BIP-322 verification is not implemented yet "
+                "(governance by savings remains a design draft).");
+            return result;
+        },
+    };
+}
+
 void RegisterTolerantRPCCommands(CRPCTable& t)
 {
     static const CRPCCommand commands[]{
         {"tolerant", &gettolerantpricing},
+        {"tolerant", &verifygovlock},
     };
     for (const auto& c : commands) {
         t.appendCommand(c.name, &c);

@@ -1,0 +1,47 @@
+# Phase 1 sketch: label PRs by Tolerant path tiers and note missing admission.
+# Does not block merge yet — governance is still a draft.
+name: Governance labels
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Label by changed paths
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { data: files } = await github.rest.pulls.listFiles({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: context.issue.number,
+              per_page: 100,
+            });
+            const paths = files.map((f) => f.filename);
+            const labels = new Set();
+            const tier3 = /^src\/node\/tolerant_|src\/rpc\/tolerant\.cpp|doc\/tolerant-/;
+            const tier2 = /^src\/(wallet|rpc|net)/;
+            if (paths.some((p) => tier3.test(p))) labels.add("tier-3");
+            else if (paths.some((p) => tier2.test(p))) labels.add("tier-2");
+            labels.add("proposal");
+            const body = context.payload.pull_request.body || "";
+            if (/proposalRef|PoSD|lock receipt|BTC·day/i.test(body)) {
+              labels.add("savings-noted");
+            } else {
+              labels.add("needs-admission");
+            }
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              labels: [...labels],
+            });

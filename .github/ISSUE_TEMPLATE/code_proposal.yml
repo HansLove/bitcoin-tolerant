@@ -1,0 +1,49 @@
+name: Code proposal
+description: Propose a coded change. Phase 1+ expects a Safe Hodling lock / PoSD receipt for admission.
+title: "[propose] "
+labels: ["proposal", "code"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Follow [doc/tolerant-governance.md](https://github.com/HansLove/bitcoin-tolerant/blob/HEAD/doc/tolerant-governance.md).
+        Start from https://bitcointolerant.com/propose when possible.
+  - type: dropdown
+    id: tier
+    attributes:
+      label: Tier
+      options:
+        - "2 — Infrastructure"
+        - "3 — Block-space policy"
+    validations:
+      required: true
+  - type: input
+    id: proposal_ref
+    attributes:
+      label: proposalRef
+      description: Stable id from the Propose funnel or your own slug (e.g. 2026-10-28-fee-floor).
+    validations:
+      required: true
+  - type: input
+    id: lines
+    attributes:
+      label: Lines changed (estimate)
+    validations:
+      required: true
+  - type: input
+    id: btc_days
+    attributes:
+      label: BTC·days committed (estimate)
+      placeholder: "e.g. 1.2"
+  - type: textarea
+    id: receipt
+    attributes:
+      label: Lock / PoSD receipt
+      description: Phase 0 — optional. Phase 1+ — required for the admitted label.
+  - type: textarea
+    id: design
+    attributes:
+      label: Design and tests
+      description: What changes, how it is tested, and which Tolerant principles it respects.
+    validations:
+      required: true
