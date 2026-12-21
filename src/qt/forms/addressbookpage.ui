@@ -34,7 +34,7 @@
       <enum>Qt::CustomContextMenu</enum>
      </property>
      <property name="toolTip">
-      <string>Right-click to edit label</string>
+      <string>Right-click to edit address or label</string>
      </property>
      <property name="tabKeyNavigation">
       <bool>false</bool>
@@ -78,7 +78,7 @@
      <item>
       <widget class="QPushButton" name="copyAddress">
        <property name="toolTip">
-        <string>Copy the currently selected address to the system clipboard</string>
+        <string>Copy the currently selected address to the clipboard</string>
        </property>
        <property name="text">
         <string>&amp;Copy</string>

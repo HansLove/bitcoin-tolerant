@@ -5,7 +5,7 @@
 add_library(test_util STATIC EXCLUDE_FROM_ALL
   blockfilter.cpp
   coins.cpp
-  index.cpp
+  coverage.cpp
   json.cpp
   logging.cpp
   mining.cpp
@@ -13,7 +13,7 @@ add_library(test_util STATIC EXCLUDE_FROM_ALL
   random.cpp
   script.cpp
   setup_common.cpp
-  str.cpp
+  time.cpp
   transaction_utils.cpp
   txmempool.cpp
   validation.cpp
@@ -23,19 +23,8 @@ add_library(test_util STATIC EXCLUDE_FROM_ALL
 target_link_libraries(test_util
   PRIVATE
     core_interface
-    Boost::headers
+    $<TARGET_NAME_IF_EXISTS:Boost::headers>
+    $<$<BOOL:${ENABLE_WALLET}>:SQLite3::SQLite3>
   PUBLIC
     univalue
 )
-
-function(make_libbitcoinconsensus_dll_available target)
-  if(TARGET bitcoinconsensus AND WIN32 AND BUILD_SHARED_LIBS)
-    # The DLL must reside either in the same folder where the executable is
-    # or somewhere in PATH. Using the former option.
-    add_custom_command(
-      TARGET ${target} POST_BUILD
-      COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:bitcoinconsensus> $<TARGET_FILE_DIR:${target}>
-      VERBATIM
-    )
-  endif()
-endfunction()

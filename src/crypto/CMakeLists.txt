@@ -3,7 +3,7 @@
 # file COPYING or https://opensource.org/license/mit/.
 
 add_library(bitcoin_crypto STATIC EXCLUDE_FROM_ALL
-  aes.cpp
+  $<$<NOT:$<STREQUAL:${CMAKE_SYSTEM_NAME},Generic>>:aes.cpp>
   chacha20.cpp
   chacha20poly1305.cpp
   hex_base.cpp
@@ -20,6 +20,7 @@ add_library(bitcoin_crypto STATIC EXCLUDE_FROM_ALL
   sha512.cpp
   siphash.cpp
   ../support/cleanse.cpp
+  $<$<NOT:$<STREQUAL:${CMAKE_SYSTEM_NAME},Generic>>:../support/lockedpool.cpp>
 )
 
 target_link_libraries(bitcoin_crypto
@@ -56,16 +57,5 @@ if(HAVE_ARM_SHANI)
   target_sources(bitcoin_crypto PRIVATE sha256_arm_shani.cpp)
   set_property(SOURCE sha256_arm_shani.cpp PROPERTY
     COMPILE_OPTIONS ${ARM_SHANI_CXXFLAGS}
-  )
-endif()
-
-if(ENABLE_POWER8)
-  target_compile_definitions(bitcoin_crypto PRIVATE
-    ENABLE_POWER8
-    $<IF:$<STREQUAL:${CMAKE_CXX_BYTE_ORDER},BIG_ENDIAN>,WORDS_BIGENDIAN,>
-  )
-  target_sources(bitcoin_crypto PRIVATE sha256_power8.cpp)
-  set_property(SOURCE sha256_power8.cpp PROPERTY
-    COMPILE_OPTIONS ${POWER8_CXXFLAGS}
   )
 endif()

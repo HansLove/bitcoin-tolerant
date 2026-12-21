@@ -5,7 +5,7 @@
 #ifndef BITCOIN_UTIL_OBFUSCATION_H
 #define BITCOIN_UTIL_OBFUSCATION_H
 
-#include <cstdint>
+#include <crypto/hex_base.h>
 #include <span.h>
 #include <tinyformat.h>
 #include <util/strencodings.h>
@@ -13,6 +13,7 @@
 #include <array>
 #include <bit>
 #include <climits>
+#include <cstdint>
 #include <ios>
 #include <memory>
 
@@ -30,29 +31,29 @@ public:
 
     operator bool() const { return m_rotations[0] != 0; }
 
-    void operator()(Span<std::byte> target, size_t key_offset = 0) const
+    void operator()(std::span<std::byte> target, size_t key_offset = 0) const
     {
         if (!*this) return;
 
         KeyType rot_key{m_rotations[key_offset % KEY_SIZE]}; // Continue obfuscation from where we left off
         if (target.size() > KEY_SIZE) {
-            // Obfuscate until 64-bit alignment boundary
-            if (const auto misalign{std::bit_cast<uintptr_t>(target.data()) % KEY_SIZE}) {
-                const size_t alignment{std::min(KEY_SIZE - misalign, target.size())};
+            // Obfuscate until KEY_SIZE alignment boundary
+            if (const auto misalign{reinterpret_cast<uintptr_t>(target.data()) % KEY_SIZE}) {
+                const size_t alignment{KEY_SIZE - misalign};
                 XorWord(target.first(alignment), rot_key);
 
                 target = {std::assume_aligned<KEY_SIZE>(target.data() + alignment), target.size() - alignment};
                 rot_key = m_rotations[(key_offset + alignment) % KEY_SIZE];
             }
-            // Aligned obfuscation in 64-byte chunks
+            // Aligned obfuscation in 8*KEY_SIZE chunks
             for (constexpr auto unroll{8}; target.size() >= KEY_SIZE * unroll; target = target.subspan(KEY_SIZE * unroll)) {
                 for (size_t i{0}; i < unroll; ++i) {
                     XorWord(target.subspan(i * KEY_SIZE, KEY_SIZE), rot_key);
                 }
             }
-            // Aligned obfuscation in 64-bit chunks
+            // Aligned obfuscation in KEY_SIZE chunks
             for (; target.size() >= KEY_SIZE; target = target.subspan(KEY_SIZE)) {
-                XorWord(target.first(KEY_SIZE), rot_key);
+                XorWord(target.first<KEY_SIZE>(), rot_key);
             }
         }
         XorWord(target, rot_key);
@@ -78,7 +79,7 @@ public:
 
     std::string HexKey() const
     {
-        return HexStr(std::bit_cast<std::array<uint8_t, KEY_SIZE>>(m_rotations[0]));
+        return HexStr(std::as_bytes(std::span{&m_rotations[0], 1}));
     }
 
 private:
@@ -101,7 +102,7 @@ private:
         return key;
     }
 
-    static void XorWord(Span<std::byte> target, KeyType key)
+    static void XorWord(std::span<std::byte> target, KeyType key)
     {
         assert(target.size() <= KEY_SIZE);
         if (target.empty()) return;

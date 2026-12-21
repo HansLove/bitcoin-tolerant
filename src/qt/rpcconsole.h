@@ -1,4 +1,4 @@
-// Copyright (c) 2011-2022 The Bitcoin Core developers
+// Copyright (c) 2011-present The Bitcoin Core developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -21,11 +21,8 @@
 #include <QThread>
 #include <QWidget>
 
-class GuiNetWatch;
-class PairingPage;
 class PlatformStyle;
 class RPCExecutor;
-class RPCTimerInterface;
 class WalletModel;
 
 namespace interfaces {
@@ -37,10 +34,7 @@ namespace Ui {
 }
 
 QT_BEGIN_NAMESPACE
-class QColor;
-class QEvent;
 class QDateTime;
-class QLabel;
 class QMenu;
 class QItemSelection;
 QT_END_NAMESPACE
@@ -51,24 +45,19 @@ class RPCConsole: public QWidget
     Q_OBJECT
 
 public:
-    struct ThemeColors {
-        QColor warning;
-        QColor userinput;
-    };
     explicit RPCConsole(interfaces::Node& node, const PlatformStyle *platformStyle, QWidget *parent);
     ~RPCConsole();
 
-    static bool RPCParseCommandLine(interfaces::Node* node, std::string &strResult, const std::string &strCommand, bool fExecute, std::string * const pstrFilteredOut = nullptr, const WalletModel* wallet_model = nullptr);
-    static bool RPCExecuteCommandLine(interfaces::Node& node, std::string &strResult, const std::string &strCommand, std::string * const pstrFilteredOut = nullptr, const WalletModel* wallet_model = nullptr) {
-        return RPCParseCommandLine(&node, strResult, strCommand, true, pstrFilteredOut, wallet_model);
+    static bool RPCParseCommandLine(interfaces::Node* node, std::string& strResult, const std::string& strCommand, bool fExecute, std::string* pstrFilteredOut = nullptr, const QString& wallet_name = {});
+    static bool RPCExecuteCommandLine(interfaces::Node& node, std::string &strResult, const std::string &strCommand, std::string * const pstrFilteredOut = nullptr, const QString& wallet_name = {}) {
+        return RPCParseCommandLine(&node, strResult, strCommand, true, pstrFilteredOut, wallet_name);
     }
 
     void setClientModel(ClientModel *model = nullptr, int bestblock_height = 0, int64_t bestblock_date = 0, double verification_progress = 0.0);
-    void addPairingTab();
 
 #ifdef ENABLE_WALLET
-    void addWallet(WalletModel* const walletModel);
-    void removeWallet(WalletModel* const walletModel);
+    void addWallet(WalletModel* walletModel);
+    void removeWallet(WalletModel* walletModel);
 #endif // ENABLE_WALLET
 
     enum MessageClass {
@@ -83,16 +72,13 @@ public:
         INFO,
         CONSOLE,
         GRAPH,
-        PEERS,
-        PAIRING,
+        PEERS
     };
 
-    std::vector<TabTypes> tabs() const;
+    std::vector<TabTypes> tabs() const { return {TabTypes::INFO, TabTypes::CONSOLE, TabTypes::GRAPH, TabTypes::PEERS}; }
 
     QString tabTitle(TabTypes tab_type) const;
     QKeySequence tabShortcut(TabTypes tab_type) const;
-
-    QLabel *m_label_softwareexpiry;
 
 protected:
     virtual bool eventFilter(QObject* obj, QEvent *event) override;
@@ -119,8 +105,6 @@ private Q_SLOTS:
     void showOrHideBanTableIfRequired();
     /** clear the selected node */
     void clearSelectedNode();
-    /** reset all fields in UI detailed information to N/A */
-    void resetDetailWidget();
     /** show detailed information on ui about selected node */
     void updateDetailWidget();
 
@@ -154,23 +138,20 @@ public Q_SLOTS:
     void setTabFocus(enum TabTypes tabType);
 #ifdef ENABLE_WALLET
     /** Set the current (ie - active) wallet */
-    void setCurrentWallet(WalletModel* const wallet_model);
+    void setCurrentWallet(WalletModel* wallet_model);
 #endif // ENABLE_WALLET
 
 private:
     struct TranslatedStrings {
         const QString yes{tr("Yes")}, no{tr("No")}, to{tr("To")}, from{tr("From")},
-            ban_for{tr("Ban for")}, na{tr("N/A")}, unknown{tr("Unknown")}, no_permissions{tr("None")};
+            ban_for{tr("Ban for")}, na{tr("N/A")}, unknown{tr("Unknown")};
     } const ts;
 
     void startExecutor();
     void setTrafficGraphRange(int mins);
-    void WriteCommandHistory();
-    void ClearCommandHistory();
 
     enum ColumnWidths
     {
-        DIRECTION_COLUMN_WIDTH = 32,
         ADDRESS_COLUMN_WIDTH = 200,
         SUBVERSION_COLUMN_WIDTH = 150,
         PING_COLUMN_WIDTH = 80,
@@ -182,15 +163,11 @@ private:
     interfaces::Node& m_node;
     Ui::RPCConsole* const ui;
     ClientModel *clientModel = nullptr;
-    std::map<TabTypes, QWidget*> m_tabs;
-    PairingPage *m_tab_pairing{nullptr};
-    GuiNetWatch *netwatch = nullptr;
     QStringList history;
     int historyPtr = 0;
     QString cmdBeforeBrowsing;
     QList<NodeId> cachedNodeids;
     const PlatformStyle* const platformStyle;
-    RPCTimerInterface *rpcTimerInterface = nullptr;
     QMenu *peersTableContextMenu = nullptr;
     QMenu *banTableContextMenu = nullptr;
     int consoleFontSize = 0;
@@ -201,23 +178,22 @@ private:
     bool m_is_executing{false};
     QByteArray m_peer_widget_header_state;
     QByteArray m_banlist_widget_header_state;
-    bool m_alternating_row_colors{false};
-
-    // Theme Colors
-    const ThemeColors *m_theme_colors;
 
     /** Update UI with latest network info from model. */
     void updateNetworkState();
 
-    /** Helper for the output of a time duration field. Inputs are UNIX epoch times. */
+    /// Format the duration between now and event as a string.
+    QString TimeDurationField(NodeClock::time_point now, NodeClock::time_point event) const
+    {
+        return event > NodeClock::epoch ? GUIUtil::formatDurationStr(now - event) : tr("Never");
+    }
+    /// DEPRECATED: Helper for the output of a time duration field. Inputs are UNIX epoch times.
     QString TimeDurationField(std::chrono::seconds time_now, std::chrono::seconds time_at_event) const
     {
         return time_at_event.count() ? GUIUtil::formatDurationStr(time_now - time_at_event) : tr("Never");
     }
 
     void updateWindowTitle();
-    void updateThemeColors();
-    void updateConsoleStyleSheet();
 
 private Q_SLOTS:
     void updateAlerts(const QString& warnings);

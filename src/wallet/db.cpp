@@ -1,66 +1,34 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
-// Copyright (c) 2009-2021 The Bitcoin Core developers
+// Copyright (c) 2009-present The Bitcoin Core developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <chainparams.h>
 #include <common/args.h>
-#include <logging.h>
 #include <util/fs.h>
-#include <util/fs_helpers.h>
+#include <util/log.h>
 #include <wallet/db.h>
 
 #include <algorithm>
 #include <exception>
 #include <fstream>
-#include <set>
 #include <string>
 #include <system_error>
 #include <vector>
 
 namespace wallet {
-bool operator<(BytePrefix a, Span<const std::byte> b) { return std::ranges::lexicographical_compare(a.prefix, b.subspan(0, std::min(a.prefix.size(), b.size()))); }
-bool operator<(Span<const std::byte> a, BytePrefix b) { return std::ranges::lexicographical_compare(a.subspan(0, std::min(a.size(), b.prefix.size())), b.prefix); }
+bool operator<(BytePrefix a, std::span<const std::byte> b) { return std::ranges::lexicographical_compare(a.prefix, b.subspan(0, std::min(a.prefix.size(), b.size()))); }
+bool operator<(std::span<const std::byte> a, BytePrefix b) { return std::ranges::lexicographical_compare(a.subspan(0, std::min(a.size(), b.prefix.size())), b.prefix); }
 
 std::vector<std::pair<fs::path, std::string>> ListDatabases(const fs::path& wallet_dir)
 {
-    const fs::path& data_dir = gArgs.GetDataDirNet();
-    const fs::path& blocks_dir = gArgs.GetBlocksDirPath();
-
-    // Here we place the top level dirs we want to skip in case walletdir is datadir or blocksdir
-    // Those directories are referenced in doc/files.md
-    const std::set<fs::path> ignore_paths = {
-                                        blocks_dir,
-                                        data_dir / "blktree",
-                                        data_dir / "blocks",
-                                        data_dir / "chainstate",
-                                        data_dir / "coins",
-                                        data_dir / "database",
-                                        data_dir / "indexes",
-                                        data_dir / "regtest",
-                                        data_dir / "signet",
-                                        data_dir / "testnet3"
-                                        };
-
     std::vector<std::pair<fs::path, std::string>> paths;
     std::error_code ec;
 
     for (auto it = fs::recursive_directory_iterator(wallet_dir, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
         assert(!ec); // Loop should exit on error.
-
-        // We don't want to iterate through those special node dirs
-        if (ignore_paths.count(it->path())) {
-            it.disable_recursion_pending();
-            continue;
-        }
-
         try {
             const fs::path path{it->path().lexically_relative(wallet_dir)};
-
-            if (IsSymlink(it->path())) {
-                LogWarning("Not recursively searching symlink/reparse point at '%s'", fs::PathToString(it->path()));
-                it.disable_recursion_pending();
-            }
 
             if (it->status().type() == fs::file_type::directory) {
                 if (IsBDBFile(BDBDataFile(it->path()))) {
@@ -134,7 +102,7 @@ bool IsBDBFile(const fs::path& path)
     if (ec) LogWarning("Error reading file_size: %s [%s]", ec.message(), fs::PathToString(path));
     if (size < 4096) return false;
 
-    std::ifstream file{path, std::ios::binary};
+    std::ifstream file{path.std_path(), std::ios::binary};
     if (!file.is_open()) return false;
 
     file.seekg(12, std::ios::beg); // Magic bytes start at offset 12
@@ -158,7 +126,7 @@ bool IsSQLiteFile(const fs::path& path)
     if (ec) LogWarning("Error reading file_size: %s [%s]", ec.message(), fs::PathToString(path));
     if (size < 512) return false;
 
-    std::ifstream file{path, std::ios::binary};
+    std::ifstream file{path.std_path(), std::ios::binary};
     if (!file.is_open()) return false;
 
     // Magic is at beginning and is 16 bytes long
@@ -186,8 +154,6 @@ void ReadDatabaseArgs(const ArgsManager& args, DatabaseOptions& options)
 {
     // Override current options with args values, if any were specified
     options.use_unsafe_sync = args.GetBoolArg("-unsafesqlitesync", options.use_unsafe_sync);
-    options.use_shared_memory = !args.GetBoolArg("-privdb", !options.use_shared_memory);
-    options.max_log_mb = args.GetIntArg("-dblogsize", options.max_log_mb);
 }
 
 } // namespace wallet

@@ -1,139 +1,112 @@
-# Bitcoin Tolerant
+Bitcoin Tolerant
+================
 
-**Strict in relay. Conservative in mining. Tolerant in consensus.**
+**Block space has a price.** Bitcoin Tolerant measures it from every confirmed
+block and charges data its real weight. It is built directly on Bitcoin Core.
 
-| | |
-|---|---|
-| **Website** | [bitcointolerant.com](https://bitcointolerant.com) |
-| **Repository** | [github.com/HansLove/bitcoin-tolerant](https://github.com/HansLove/bitcoin-tolerant) |
-| **Current version** | `v29.3.tolerant1` (Technical Policy V1) |
-| **Report issues** | [GitHub Issues](https://github.com/HansLove/bitcoin-tolerant/issues) |
+https://bitcointolerant.com
 
----
+What it does
+------------
 
-## What is Bitcoin Tolerant?
+SegWit counts a witness byte as one weight unit instead of four, a discount
+designed for signatures. Since 2023 the same discount also applies to arbitrary
+files stored in the witness. Bitcoin Tolerant removes that discount for data,
+and only for data. It does not filter content or change consensus.
 
-**Bitcoin Tolerant** is a full-node Bitcoin implementation with a conservative **relay and mining policy**. It helps operators, miners, and integrators run stricter local rules against excessive arbitrary data (for example large `OP_RETURN` payloads) **without creating a hard fork** and **without rejecting valid blocks on the chain with the most proof-of-work**.
+```
+reference_rate  = recent block fees / recent block vbytes
+economic_vbytes = real vbytes + witness data bytes × 3/4
+required_fee    = economic_vbytes × reference_rate
+```
 
-It is an **independent fork** of [Bitcoin Knots](https://bitcoinknots.org/) (which derives from Bitcoin Core). This project is **not** a pull request to Knots and **not** affiliated with Bitcoin Core or Bitcoin Knots maintainers.
+- **The price comes from confirmed blocks.** It is read from each block's undo
+  data, never from the local mempool. Recent blocks count most: a block's weight
+  halves every 6 blocks, and fades to nothing over one difficulty period.
+- **Payments are never multiplied.** A monetary transaction's economic size is
+  its real size.
+- **OP_RETURN is never charged twice.** It already pays full weight.
+- **Quiet markets stay cheap.** When nobody competes for space, the price falls
+  to the minimum relay fee for everyone, data included.
 
-> Bitcoin does not need more unnecessary forks. It needs stronger consensus.
+The node measures every block, gives each data-carrying transaction a verdict
+(`honest` or `hidden-subsidy`), and publishes the reference price. In `market`
+mode its own block templates leave out chunks that use the witness discount and
+pay below that price. It never rejects a transaction from the mempool, and
+always accepts blocks mined by others.
 
-Learn more on the project website: **[bitcointolerant.com](https://bitcointolerant.com)**
+Run it
+------
 
----
-
-## The core idea
-
-Operators should remain sovereign over what they relay and mine. But **local policy should not automatically become a reason to fracture Nakamoto consensus**.
-
-| Layer | Bitcoin Tolerant behavior |
-|-------|---------------------------|
-| **Relay** | Strict — reject or avoid relaying transactions above your configured arbitrary-data limits |
-| **Mining** | Conservative — exclude those transactions from **your** block templates |
-| **Consensus** | Tolerant — accept any block that is valid under Bitcoin consensus on the most-work chain |
-
-### The rule
-
-**Prefer clean blocks in a tie. Follow the most-work valid chain once the tie is broken.**
-
-In V1, equal-work clean-block preference is **logged for observation only**; chain selection is never overridden by data content.
-
----
-
-## What Bitcoin Tolerant is not
-
-- Not a hard fork
-- Not a mandatory new consensus rule in V1
-- Not a UASF-style enforcement mechanism by default
-- Not an attempt to replace or merge into Bitcoin Knots upstream
-- Not official Bitcoin Core or Bitcoin Knots software
-
-RDTS (BIP110) consensus enforcement is **off by default** in Tolerant builds. Operators may opt in with `consensusrules=rdts` in `bitcoin.conf`.
-
----
-
-## Quick start
-
-### Requirements
-
-- C++20 toolchain, CMake 3.22+, and standard Bitcoin/Knots build dependencies  
-- See [doc/build-unix.md](doc/build-unix.md) for platform-specific notes
-
-### Build
-
-```bash
-git clone https://github.com/HansLove/bitcoin-tolerant.git
-cd bitcoin-tolerant
-git checkout main
-
-cmake -B build -DRDTS_CONSENT=UNSUPPORTED_UNSAFE_NO_ENFORCEMENT
+```sh
+cmake -B build -DENABLE_IPC=OFF
 cmake --build build
+build/bin/bitcoind -tolerantv2=1 -debug=tolerant
+build/bin/bitcoin-cli gettolerantpricing
+build/bin/bitcoin-cli gettolerantpricing <mempool txid>
 ```
 
-Executables: `build/bin/bitcoind`, `build/bin/bitcoin-cli`, and optionally `build/bin/bitcoin-qt`.  
-The running client identifies itself as **Bitcoin Tolerant** in the GUI, logs, and about dialog.
+`-DENABLE_IPC=OFF` skips the optional Cap'n Proto dependency. Full build
+instructions are in `doc/build-*.md`.
 
-### Configure (V1 defaults)
+| Option | Default | |
+|---|---|---|
+| `-tolerantv2` | `0` | Enables Bitcoin Tolerant. With `0`, the node is plain Bitcoin Core. |
+| `-tolerantreferenceblocks` | `6` | Half-life of the reference rate, in blocks (1–2016). |
+| `-tolerantpricingmode` | `observe` | `observe` logs what templates would leave out; `market` leaves it out. |
+| `-debug=tolerant` | off | Logs each block's rate and each data transaction's verdict. |
 
-Copy the example config and adjust as needed:
+Outside its reach
+-----------------
 
-```bash
-cp contrib/tolerant.conf.example ~/.bitcoin/bitcoin.conf
+Bitcoin Tolerant never changes consensus rules or chain selection, never rejects
+a valid block, never enforces BIP-110 or any soft fork, and never filters by
+what data means.
+
+Design and code
+---------------
+
+- Design: [`doc/tolerant-v2-pricing.md`](doc/tolerant-v2-pricing.md)
+- Upstream policy and decision log: [`doc/tolerant-upstream.md`](doc/tolerant-upstream.md)
+- Detection: `src/node/tolerant_datacarrier.{h,cpp}`
+- Pricing: `src/node/tolerant_pricing.{h,cpp}`
+- Reference rate and chain monitor: `src/node/tolerant_reference_rate.{h,cpp}`
+- Block templates: `src/node/tolerant_template.{h,cpp}`
+- RPC: `src/rpc/tolerant.cpp`
+
+All Tolerant logic lives in its own files. Bitcoin Core's files carry only
+wiring, so upstream releases merge with little friction. Each Core release is
+reviewed with `contrib/tolerant/upstream-review.sh` before Tolerant moves to it.
+
+Tests:
+
+```sh
+build/bin/test_bitcoin --run_test=tolerant_defaults_tests,tolerant_pricing_tests,tolerant_reference_rate_tests,tolerant_reference_rate_chain_tests,tolerant_template_tests
+build/test/functional/feature_tolerant_pricing.py
+build/test/functional/feature_tolerant_template.py
 ```
 
-Key options:
+Branches
+--------
 
-```ini
-tolerant=1
-tolerantdatacarriersize=83
-tolerantlogpolicy=1
-tolerantminingfilter=1
-toleranttiepreference=0
-```
+| Branch | Base |
+|---|---|
+| `tolerant-core` | Bitcoin Core v30.3 (stable) |
+| `tolerant-core-v32` | Bitcoin Core v32.0 release candidate |
 
-Enable policy logging with `-debug=tolerant`.
+Upstream and license
+--------------------
 
-### Run
+Bitcoin Tolerant is an independent project built on
+[Bitcoin Core](https://github.com/bitcoin/bitcoin) and tracks its releases. It is
+not affiliated with or endorsed by Bitcoin Core or its maintainers. Everything
+outside the Tolerant files above is Bitcoin Core; see `doc/` for its
+documentation and `CONTRIBUTING.md` for its development process.
 
-```bash
-./build/bin/bitcoind
-./build/bin/bitcoin-cli getblockchaininfo
-```
+Released under the MIT license. See [COPYING](COPYING).
 
----
+Support
+-------
 
-## Documentation
-
-| Document | Description |
-|----------|-------------|
-| [doc/tolerant-policy.md](doc/tolerant-policy.md) | Full Technical Policy V1 specification |
-| [contrib/tolerant.conf.example](contrib/tolerant.conf.example) | Commented example configuration |
-| [README-TOLERANT.md](README-TOLERANT.md) | Extended project overview |
-
----
-
-## Testing
-
-```bash
-build/test/functional/test_runner.py feature_tolerant_policy.py
-```
-
----
-
-## Lineage & license
-
-Bitcoin Tolerant is derived from **Bitcoin Knots**, which is derived from **Bitcoin Core**.  
-Bitcoin Knots and Bitcoin Core are released under the MIT License.
-
-Bitcoin Tolerant is an independent project and is **not** affiliated with or endorsed by Bitcoin Core or Bitcoin Knots maintainers.
-
-Upstream reference (read-only): [bitcoinknots/bitcoin](https://github.com/bitcoinknots/bitcoin)
-
-This project is released under the MIT license. See [COPYING](COPYING).
-
----
-
-## Support the project
-
-Visit **[bitcointolerant.com](https://bitcointolerant.com)** for the manifesto, policy overview, and ways to support the initiative.
+Bitcoin Tolerant is independent and unfunded. Donations:
+`bc1q6n0h05956f4hlnwdppptjh6aj8wemymyns7r5c`

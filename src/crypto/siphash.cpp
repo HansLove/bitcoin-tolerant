@@ -1,202 +1,89 @@
-// Copyright (c) 2016-2020 The Bitcoin Core developers
+// Copyright (c) 2016-present The Bitcoin Core developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <crypto/common.h>
 #include <crypto/siphash.h>
 
-#include <algorithm>
-#include <bit>
+#include <uint256.h>
 
-#define SIPROUND do { \
-    v0 += v1; v1 = std::rotl(v1, 13); v1 ^= v0; \
-    v0 = std::rotl(v0, 32); \
-    v2 += v3; v3 = std::rotl(v3, 16); v3 ^= v2; \
-    v0 += v3; v3 = std::rotl(v3, 21); v3 ^= v0; \
-    v2 += v1; v1 = std::rotl(v1, 17); v1 ^= v2; \
-    v2 = std::rotl(v2, 32); \
-} while (0)
+#include <cassert>
+#include <span>
 
-CSipHasher::CSipHasher(uint64_t k0, uint64_t k1)
-{
-    v[0] = 0x736f6d6570736575ULL ^ k0;
-    v[1] = 0x646f72616e646f6dULL ^ k1;
-    v[2] = 0x6c7967656e657261ULL ^ k0;
-    v[3] = 0x7465646279746573ULL ^ k1;
-    count = 0;
-    tmp = 0;
-}
+CSipHasher::CSipHasher(uint64_t k0, uint64_t k1) : m_state{k0, k1} {}
 
 CSipHasher& CSipHasher::Write(uint64_t data)
 {
-    uint64_t v0 = v[0], v1 = v[1], v2 = v[2], v3 = v[3];
-
-    assert(count % 8 == 0);
-
-    v3 ^= data;
-    SIPROUND;
-    SIPROUND;
-    v0 ^= data;
-
-    v[0] = v0;
-    v[1] = v1;
-    v[2] = v2;
-    v[3] = v3;
-
-    count += 8;
+    assert(m_count % 8 == 0);
+    m_state.Compress2(data);
+    m_count += 8;
     return *this;
 }
 
-
-/// Load a uint64_t from 0 to 7 bytes.
-inline uint64_t ReadU64ByLenLE(const unsigned char* data, size_t len)
+CSipHasher& CSipHasher::Write(std::span<const unsigned char> data)
 {
-    assert(len < 8);
-    uint64_t out = 0;
-    for (size_t i = 0; i < len; ++i) {
-        out |= (uint64_t)data[i] << (i * 8);
-    }
-    return out;
-}
+    SipHashState state{m_state.Copy()};
+    uint64_t t{m_tmp};
+    uint8_t c{m_count};
 
-CSipHasher& CSipHasher::Write(Span<const unsigned char> data)
-{
-    uint64_t v0 = v[0], v1 = v[1], v2 = v[2], v3 = v[3];
-    auto ntail = count & 0x07;
-    count += data.size();
-
-    size_t needed = 0;
-
-    if (ntail != 0) {
-        needed = 8 - ntail;
-        tmp |= ReadU64ByLenLE(data.data(), std::min(data.size(), needed)) << 8 * ntail;
-        if (data.size() < needed) {
-            return *this;
-        } else {
-            v3 ^= tmp;
-            SIPROUND;
-            SIPROUND;
-            v0 ^= tmp;
+    while (data.size() > 0) {
+        t |= uint64_t{data.front()} << (8 * (c % 8));
+        c++;
+        if ((c & 7) == 0) {
+            state.Compress2(t);
+            t = 0;
         }
+        data = data.subspan(1);
     }
 
-    size_t len = data.size() - needed;
-    auto left = len & 0x07;
-
-    auto i = needed;
-    while (i < len - left) {
-        uint64_t mi = ReadLE64(data.data() + i);
-        v3 ^= mi;
-        SIPROUND;
-        SIPROUND;
-        v0 ^= mi;
-        i += 8;
-    }
-
-    v[0] = v0;
-    v[1] = v1;
-    v[2] = v2;
-    v[3] = v3;
-    tmp = ReadU64ByLenLE(data.data() + i, left);
+    m_state = state;
+    m_count = c;
+    m_tmp = t;
 
     return *this;
 }
 
 uint64_t CSipHasher::Finalize() const
 {
-    uint64_t v0 = v[0], v1 = v[1], v2 = v[2], v3 = v[3];
-
-    uint64_t t = tmp | (((uint64_t)count) << 56);
-
-    v3 ^= t;
-    SIPROUND;
-    SIPROUND;
-    v0 ^= t;
-    v2 ^= 0xFF;
-    SIPROUND;
-    SIPROUND;
-    SIPROUND;
-    SIPROUND;
-    return v0 ^ v1 ^ v2 ^ v3;
+    return m_state.Copy()
+                  .Compress2(m_tmp | (uint64_t{m_count} << 56))
+                  .Finalize4();
 }
 
-uint64_t SipHashUint256(uint64_t k0, uint64_t k1, const uint256& val)
+SipHasher13UJ& SipHasher13UJ::Write(uint64_t data) noexcept
 {
-    /* Specialized implementation for efficiency */
-    uint64_t d = val.GetUint64(0);
-
-    uint64_t v0 = 0x736f6d6570736575ULL ^ k0;
-    uint64_t v1 = 0x646f72616e646f6dULL ^ k1;
-    uint64_t v2 = 0x6c7967656e657261ULL ^ k0;
-    uint64_t v3 = 0x7465646279746573ULL ^ k1 ^ d;
-
-    SIPROUND;
-    SIPROUND;
-    v0 ^= d;
-    d = val.GetUint64(1);
-    v3 ^= d;
-    SIPROUND;
-    SIPROUND;
-    v0 ^= d;
-    d = val.GetUint64(2);
-    v3 ^= d;
-    SIPROUND;
-    SIPROUND;
-    v0 ^= d;
-    d = val.GetUint64(3);
-    v3 ^= d;
-    SIPROUND;
-    SIPROUND;
-    v0 ^= d;
-    v3 ^= (uint64_t{4}) << 59;
-    SIPROUND;
-    SIPROUND;
-    v0 ^= (uint64_t{4}) << 59;
-    v2 ^= 0xFF;
-    SIPROUND;
-    SIPROUND;
-    SIPROUND;
-    SIPROUND;
-    return v0 ^ v1 ^ v2 ^ v3;
+    m_state.Compress1(data);
+    return *this;
 }
 
-uint64_t SipHashUint256Extra(uint64_t k0, uint64_t k1, const uint256& val, uint32_t extra)
+SipHasher13UJ& SipHasher13UJ::WriteJumbo(const uint256& hash) noexcept
 {
-    /* Specialized implementation for efficiency */
-    uint64_t d = val.GetUint64(0);
+    m_state.Compress1Jumbo(hash);
+    return *this;
+}
 
-    uint64_t v0 = 0x736f6d6570736575ULL ^ k0;
-    uint64_t v1 = 0x646f72616e646f6dULL ^ k1;
-    uint64_t v2 = 0x6c7967656e657261ULL ^ k0;
-    uint64_t v3 = 0x7465646279746573ULL ^ k1 ^ d;
+uint64_t SipHasher13UJ::Finalize() const noexcept
+{
+    return m_state.Copy().Finalize3U();
+}
 
-    SIPROUND;
-    SIPROUND;
-    v0 ^= d;
-    d = val.GetUint64(1);
-    v3 ^= d;
-    SIPROUND;
-    SIPROUND;
-    v0 ^= d;
-    d = val.GetUint64(2);
-    v3 ^= d;
-    SIPROUND;
-    SIPROUND;
-    v0 ^= d;
-    d = val.GetUint64(3);
-    v3 ^= d;
-    SIPROUND;
-    SIPROUND;
-    v0 ^= d;
-    d = ((uint64_t{36}) << 56) | extra;
-    v3 ^= d;
-    SIPROUND;
-    SIPROUND;
-    v0 ^= d;
-    v2 ^= 0xFF;
-    SIPROUND;
-    SIPROUND;
-    SIPROUND;
-    SIPROUND;
-    return v0 ^ v1 ^ v2 ^ v3;
+uint64_t PresaltedSipHasher::operator()(const uint256& val) const noexcept
+{
+    return m_state.Copy()
+                  .Compress2(val.GetUint64(0))
+                  .Compress2(val.GetUint64(1))
+                  .Compress2(val.GetUint64(2))
+                  .Compress2(val.GetUint64(3))
+                  .Compress2(uint64_t{32} << 56)
+                  .Finalize4();
+}
+
+uint64_t PresaltedSipHasher::operator()(const uint256& val, uint32_t extra) const noexcept
+{
+    return m_state.Copy()
+                  .Compress2(val.GetUint64(0))
+                  .Compress2(val.GetUint64(1))
+                  .Compress2(val.GetUint64(2))
+                  .Compress2(val.GetUint64(3))
+                  .Compress2((uint64_t{36} << 56) | extra)
+                  .Finalize4();
 }

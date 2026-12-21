@@ -1,4 +1,4 @@
-// Copyright (c) 2018-2022 The Bitcoin Core developers
+// Copyright (c) 2018-present The Bitcoin Core developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 //
@@ -8,16 +8,11 @@
 
 #if defined(ENABLE_SSE41) && defined(ENABLE_X86_SHANI)
 
-#include <stdint.h>
+#include <cstddef>
+#include <cstdint>
 #include <immintrin.h>
 
 #include <attributes.h>
-
-#if defined(__clang__)
-#pragma clang attribute push(__attribute__((__target__("sse4,sse4.1,sha"))), apply_to = function)
-#elif defined(__GNUC__)
-#pragma GCC target ("sse4,sse4.1,sha")
-#endif
 
 namespace {
 
@@ -360,9 +355,5 @@ void Transform_2way(unsigned char* out, const unsigned char* in)
 }
 
 }
-
-#if defined(__clang__)
-#pragma clang attribute pop
-#endif
 
 #endif

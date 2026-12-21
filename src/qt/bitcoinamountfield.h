@@ -1,4 +1,4 @@
-// Copyright (c) 2011-2021 The Bitcoin Core developers
+// Copyright (c) 2011-present The Bitcoin Core developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -8,7 +8,6 @@
 #include <consensus/amount.h>
 #include <qt/bitcoinunits.h>
 
-#include <QFont>
 #include <QWidget>
 
 class AmountSpinBox;
@@ -55,8 +54,6 @@ public:
 
     /** Change unit used to display amount. */
     void setDisplayUnit(BitcoinUnit new_unit);
-
-    void setFontForMoney(const QFont& font_for_money);
 
     /** Make field empty and ready for new input. */
     void clear();

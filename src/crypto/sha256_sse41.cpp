@@ -1,20 +1,14 @@
-// Copyright (c) 2018-2019 The Bitcoin Core developers
+// Copyright (c) 2018-present The Bitcoin Core developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #ifdef ENABLE_SSE41
 
-#include <stdint.h>
+#include <cstdint>
 #include <immintrin.h>
 
 #include <attributes.h>
 #include <crypto/common.h>
-
-#if defined(__clang__)
-#pragma clang attribute push(__attribute__((__target__("sse4.1"))), apply_to = function)
-#elif defined(__GNUC__)
-#pragma GCC target ("sse4.1")
-#endif
 
 namespace sha256d64_sse41 {
 namespace {
@@ -323,9 +317,5 @@ void Transform_4way(unsigned char* out, const unsigned char* in)
 }
 
 }
-
-#if defined(__clang__)
-#pragma clang attribute pop
-#endif
 
 #endif

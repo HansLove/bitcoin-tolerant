@@ -1,5 +1,5 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
-// Copyright (c) 2009-2022 The Bitcoin Core developers
+// Copyright (c) 2009-present The Bitcoin Core developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -7,7 +7,6 @@
 
 #include <chainparamsbase.h>
 #include <common/settings.h>
-#include <logging.h>
 #include <sync.h>
 #include <tinyformat.h>
 #include <univalue.h>
@@ -15,32 +14,26 @@
 #include <util/check.h>
 #include <util/fs.h>
 #include <util/fs_helpers.h>
+#include <util/log.h>
 #include <util/strencodings.h>
 #include <util/string.h>
 
 #ifdef WIN32
-#include <codecvt>    /* for codecvt_utf8_utf16 */
-#include <shellapi.h> /* for CommandLineToArgvW */
-#include <shlobj.h>   /* for CSIDL_APPDATA */
+#include <shlobj.h>
 #endif
 
 #include <algorithm>
-#include <cassert>
-#include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <fstream>
 #include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <unordered_set>
 #include <utility>
 #include <variant>
 
 const char * const BITCOIN_CONF_FILENAME = "bitcoin.conf";
 const char * const BITCOIN_SETTINGS_FILENAME = "settings.json";
-const char * const BITCOIN_RW_CONF_FILENAME = "bitcoin_rw.conf";
 
 ArgsManager gArgs;
 
@@ -88,7 +81,7 @@ KeyInfo InterpretKey(std::string key)
         result.section = key.substr(0, option_index);
         key.erase(0, option_index + 1);
     }
-    if (key.substr(0, 2) == "no") {
+    if (key.starts_with("no")) {
         key.erase(0, 2);
         result.negated = true;
     }
@@ -169,7 +162,7 @@ std::list<SectionInfo> ArgsManager::GetUnrecognizedSections() const
 
     LOCK(cs_args);
     std::list<SectionInfo> unrecognized = m_config_sections;
-    unrecognized.remove_if([](const SectionInfo& appeared){ return available_sections.find(appeared.m_name) != available_sections.end(); });
+    unrecognized.remove_if([](const SectionInfo& appeared){ return available_sections.contains(appeared.m_name); });
     return unrecognized;
 }
 
@@ -192,7 +185,7 @@ bool ArgsManager::ParseParameters(int argc, const char* const argv[], std::strin
         // internet" warning, and clicks the Open button, macOS passes
         // a unique process serial number (PSN) as -psn_... command-line
         // argument, which we filter out.
-        if (key.substr(0, 5) == "-psn_") continue;
+        if (key.starts_with("-psn_")) continue;
 #endif
 
         if (key == "-") break; //bitcoin-tx using stdin
@@ -211,7 +204,7 @@ bool ArgsManager::ParseParameters(int argc, const char* const argv[], std::strin
         if (key[0] != '-') {
             if (!m_accept_any_command && m_command.empty()) {
                 // The first non-dash arg is a registered command
-                std::optional<unsigned int> flags = GetArgFlags(key);
+                std::optional<unsigned int> flags = GetArgFlags_(key);
                 if (!flags || !(*flags & ArgsManager::COMMAND)) {
                     error = strprintf("Invalid command '%s'", argv[i]);
                     return false;
@@ -232,7 +225,7 @@ bool ArgsManager::ParseParameters(int argc, const char* const argv[], std::strin
         // Transform -foo to foo
         key.erase(0, 1);
         KeyInfo keyinfo = InterpretKey(key);
-        std::optional<unsigned int> flags = GetArgFlags('-' + keyinfo.name);
+        std::optional<unsigned int> flags = GetArgFlags_('-' + keyinfo.name);
 
         // Unknown command line options and command line options with dot
         // characters (which are returned from InterpretKey with nonempty
@@ -260,26 +253,46 @@ bool ArgsManager::ParseParameters(int argc, const char* const argv[], std::strin
     return true;
 }
 
-std::optional<unsigned int> ArgsManager::GetArgFlags(const std::string& name) const
+std::optional<unsigned int> ArgsManager::GetArgFlags_(const std::string& name) const
 {
-    LOCK(cs_args);
+    AssertLockHeld(cs_args);
     for (const auto& arg_map : m_available_args) {
         const auto search = arg_map.second.find(name);
         if (search != arg_map.second.end()) {
             return search->second.m_flags;
         }
     }
-    return std::nullopt;
+    return m_default_flags;
 }
 
-fs::path ArgsManager::GetPathArg(std::string arg, const fs::path& default_value) const
+std::optional<unsigned int> ArgsManager::GetArgFlags(const std::string& name) const
 {
-    if (IsArgNegated(arg)) return fs::path{};
-    std::string path_str = GetArg(arg, "");
+    LOCK(cs_args);
+    return GetArgFlags_(name);
+}
+
+void ArgsManager::SetDefaultFlags(std::optional<unsigned int> flags)
+{
+    LOCK(cs_args);
+    m_default_flags = flags;
+}
+
+fs::path ArgsManager::GetPathArg_(std::string arg, const fs::path& default_value) const
+{
+    AssertLockHeld(cs_args);
+    const auto value = GetSetting_(arg);
+    if (value.isFalse()) return {};
+    std::string path_str = SettingToString(value, "");
     if (path_str.empty()) return default_value;
     fs::path result = fs::PathFromString(path_str).lexically_normal();
     // Remove trailing slash, if present.
     return result.has_filename() ? result : result.parent_path();
+}
+
+fs::path ArgsManager::GetPathArg(std::string arg, const fs::path& default_value) const
+{
+    LOCK(cs_args);
+    return GetPathArg_(std::move(arg), default_value);
 }
 
 fs::path ArgsManager::GetBlocksDirPath() const
@@ -291,14 +304,14 @@ fs::path ArgsManager::GetBlocksDirPath() const
     // this function
     if (!path.empty()) return path;
 
-    if (IsArgSet("-blocksdir")) {
-        path = fs::absolute(GetPathArg("-blocksdir"));
+    if (!GetSetting_("-blocksdir").isNull()) {
+        path = fs::absolute(GetPathArg_("-blocksdir"));
         if (!fs::is_directory(path)) {
             path = "";
             return path;
         }
     } else {
-        path = GetDataDirBase();
+        path = GetDataDir(/*net_specific=*/false);
     }
 
     path /= fs::PathFromString(BaseParams().DataDir());
@@ -307,15 +320,25 @@ fs::path ArgsManager::GetBlocksDirPath() const
     return path;
 }
 
+fs::path ArgsManager::GetDataDirBase() const {
+    LOCK(cs_args);
+    return GetDataDir(/*net_specific=*/false);
+}
+
+fs::path ArgsManager::GetDataDirNet() const {
+    LOCK(cs_args);
+    return GetDataDir(/*net_specific=*/true);
+}
+
 fs::path ArgsManager::GetDataDir(bool net_specific) const
 {
-    LOCK(cs_args);
+    AssertLockHeld(cs_args);
     fs::path& path = net_specific ? m_cached_network_datadir_path : m_cached_datadir_path;
 
     // Used cached path if available
     if (!path.empty()) return path;
 
-    const fs::path datadir{GetPathArg("-datadir")};
+    const fs::path datadir{GetPathArg_("-datadir")};
     if (!datadir.empty()) {
         path = fs::absolute(datadir);
         if (!fs::is_directory(path)) {
@@ -360,6 +383,40 @@ std::optional<const ArgsManager::Command> ArgsManager::GetCommand() const
         ret.args.push_back(*(it++));
     }
     return ret;
+}
+
+bool ArgsManager::CheckCommandOptions(const std::string& command, std::vector<std::string>* errors) const
+{
+    LOCK(cs_args);
+
+    auto command_options = m_available_args.find(OptionsCategory::COMMAND_OPTIONS);
+    if (command_options == m_available_args.end()) {
+        // There are no command-specific options at all, so everything is fine
+        return true;
+    }
+
+    const auto command_args = m_command_args.find(command);
+    auto is_valid_opt = [&](const auto& opt) EXCLUSIVE_LOCKS_REQUIRED(cs_args) -> bool {
+        if (command_args == m_command_args.end()) {
+            // Caller may not have checked that command actually exists
+            // before calling this function.  In that case, treat it as
+            // having no valid command-specific options.
+            return false;
+        } else {
+            return command_args->second.contains(opt);
+        }
+    };
+
+    bool ok = true;
+    for (const auto& [arg, _] : command_options->second) {
+        if (!GetSetting_(arg).isNull() && !is_valid_opt(arg)) {
+            ok = false;
+            if (errors != nullptr) {
+                errors->emplace_back(strprintf("The %s option cannot be used with the '%s' command.", arg, command));
+            }
+        }
+    }
+    return ok;
 }
 
 std::vector<std::string> ArgsManager::GetArgs(const std::string& strArg) const
@@ -418,7 +475,7 @@ bool ArgsManager::ReadSettingsFile(std::vector<std::string>* errors)
     }
     for (const auto& setting : m_settings.rw_settings) {
         KeyInfo key = InterpretKey(setting.first); // Split setting key into section and argname
-        if (!GetArgFlags('-' + key.name)) {
+        if (!GetArgFlags_('-' + key.name)) {
             LogWarning("Ignoring unknown rw_settings value %s", setting.first);
         }
     }
@@ -482,48 +539,33 @@ std::string SettingToString(const common::SettingsValue& value, const std::strin
     return SettingToString(value).value_or(strDefault);
 }
 
-int64_t ArgsManager::GetIntArg(const std::string& strArg, int64_t nDefault) const
+template <std::integral Int>
+Int ArgsManager::GetArg(const std::string& strArg, Int nDefault) const
 {
-    return GetIntArg(strArg).value_or(nDefault);
+    return GetArg<Int>(strArg).value_or(nDefault);
 }
 
-std::optional<int64_t> ArgsManager::GetIntArg(const std::string& strArg) const
+template <std::integral Int>
+std::optional<Int> ArgsManager::GetArg(const std::string& strArg) const
 {
     const common::SettingsValue value = GetSetting(strArg);
-    return SettingToInt(value);
+    return SettingTo<Int>(value);
 }
 
-std::optional<int64_t> SettingToInt(const common::SettingsValue& value)
+template <std::integral Int>
+std::optional<Int> SettingTo(const common::SettingsValue& value)
 {
     if (value.isNull()) return std::nullopt;
     if (value.isFalse()) return 0;
     if (value.isTrue()) return 1;
-    if (value.isNum()) return value.getInt<int64_t>();
-    return LocaleIndependentAtoi<int64_t>(value.get_str());
+    if (value.isNum()) return value.getInt<Int>();
+    return LocaleIndependentAtoi<Int>(value.get_str());
 }
 
-int64_t SettingToInt(const common::SettingsValue& value, int64_t nDefault)
+template <std::integral Int>
+Int SettingTo(const common::SettingsValue& value, Int nDefault)
 {
-    return SettingToInt(value).value_or(nDefault);
-}
-
-std::optional<int64_t> ArgsManager::GetFixedPointArg(const std::string& arg, int decimals) const
-{
-    const common::SettingsValue value = GetSetting(arg);
-    return SettingToFixedPoint(value, decimals);
-}
-
-std::optional<int64_t> SettingToFixedPoint(const common::SettingsValue& value, int decimals)
-{
-    if (value.isNull()) return std::nullopt;
-    if (value.isFalse()) return 0;
-    if (value.isTrue()) return 1;
-    if (!value.isNum()) value.get_str();  // throws an exception if type is wrong
-    int64_t v;
-    if (!ParseFixedPoint(value.getValStr(), decimals, &v)) {
-        throw std::runtime_error(strprintf("Parse error ('%s')", value.getValStr()));
-    }
-    return v;
+    return SettingTo<Int>(value).value_or(nDefault);
 }
 
 bool ArgsManager::GetBoolArg(const std::string& strArg, bool fDefault) const
@@ -539,21 +581,9 @@ std::optional<bool> ArgsManager::GetBoolArg(const std::string& strArg) const
 
 std::optional<bool> SettingToBool(const common::SettingsValue& value)
 {
-    switch (value.getType()) {
-        case UniValue::VNULL:
-            return std::nullopt;
-        case UniValue::VBOOL:
-            return value.get_bool();
-        case UniValue::VOBJ:
-        case UniValue::VARR:
-            // Throws an exception
-            value.get_str();
-            assert(false);
-        case UniValue::VSTR:
-        case UniValue::VNUM:
-            return InterpretBool(value.getValStr());
-    }
-    assert(false);
+    if (value.isNull()) return std::nullopt;
+    if (value.isBool()) return value.get_bool();
+    return InterpretBool(value.get_str());
 }
 
 bool SettingToBool(const common::SettingsValue& value, bool fDefault)
@@ -561,11 +591,28 @@ bool SettingToBool(const common::SettingsValue& value, bool fDefault)
     return SettingToBool(value).value_or(fDefault);
 }
 
+#define INSTANTIATE_INT_TYPE(Type)                                                    \
+    template Type ArgsManager::GetArg<Type>(const std::string&, Type) const;          \
+    template std::optional<Type> ArgsManager::GetArg<Type>(const std::string&) const; \
+    template Type SettingTo<Type>(const common::SettingsValue&, Type);                \
+    template std::optional<Type> SettingTo<Type>(const common::SettingsValue&)
+
+INSTANTIATE_INT_TYPE(int8_t);
+INSTANTIATE_INT_TYPE(uint8_t);
+INSTANTIATE_INT_TYPE(int16_t);
+INSTANTIATE_INT_TYPE(uint16_t);
+INSTANTIATE_INT_TYPE(int32_t);
+INSTANTIATE_INT_TYPE(uint32_t);
+INSTANTIATE_INT_TYPE(int64_t);
+INSTANTIATE_INT_TYPE(uint64_t);
+
+#undef INSTANTIATE_INT_TYPE
+
 bool ArgsManager::SoftSetArg(const std::string& strArg, const std::string& strValue)
 {
     LOCK(cs_args);
-    if (IsArgSet(strArg)) return false;
-    ForceSetArg(strArg, strValue);
+    if (!GetSetting_(strArg).isNull()) return false;
+    m_settings.forced_settings[SettingName(strArg)] = strValue;
     return true;
 }
 
@@ -579,21 +626,11 @@ bool ArgsManager::SoftSetBoolArg(const std::string& strArg, bool fValue)
 
 void ArgsManager::ForceSetArg(const std::string& strArg, const std::string& strValue)
 {
-    ForceSetArgV(strArg, common::SettingsValue{strValue});
-}
-
-void ArgsManager::ForceSetArg(const std::string& arg, const int64_t value)
-{
-    ForceSetArg(arg, util::ToString(value));
-}
-
-void ArgsManager::ForceSetArgV(const std::string& arg, const common::SettingsValue& value)
-{
     LOCK(cs_args);
-    m_settings.forced_settings[SettingName(arg)] = value;
+    m_settings.forced_settings[SettingName(strArg)] = strValue;
 }
 
-void ArgsManager::AddCommand(const std::string& cmd, const std::string& help)
+void ArgsManager::AddCommand(const std::string& cmd, const std::string& help, std::set<std::string> options)
 {
     Assert(cmd.find('=') == std::string::npos);
     Assert(cmd.at(0) != '-');
@@ -602,6 +639,18 @@ void ArgsManager::AddCommand(const std::string& cmd, const std::string& help)
     m_accept_any_command = false; // latch to false
     std::map<std::string, Arg>& arg_map = m_available_args[OptionsCategory::COMMANDS];
     auto ret = arg_map.emplace(cmd, Arg{"", help, ArgsManager::COMMAND});
+    if (!options.empty()) {
+        auto& cmdopts = m_available_args[OptionsCategory::COMMAND_OPTIONS];
+        bool command_has_all_options_defined = true;
+        for (const auto& opt : options) {
+            if (!cmdopts.contains(opt)) {
+                command_has_all_options_defined = false;
+            }
+        }
+        Assert(command_has_all_options_defined);
+
+        m_command_args.try_emplace(cmd, std::move(options));
+    }
     Assert(ret.second); // Fail on duplicate commands
 }
 
@@ -617,6 +666,14 @@ void ArgsManager::AddArg(const std::string& name, const std::string& help, unsig
     std::string arg_name = name.substr(0, eq_index);
 
     LOCK(cs_args);
+
+    // Allow duplicates involving HIDDEN — it is used as a placeholder for args
+    // unavailable in this binary but tolerated for shared config files (see #13441).
+    for (const auto& arg_map : m_available_args) {
+        if (arg_map.first == OptionsCategory::HIDDEN || cat == OptionsCategory::HIDDEN) continue;
+        Assert(!arg_map.second.contains(arg_name));
+    }
+
     std::map<std::string, Arg>& arg_map = m_available_args[cat];
     auto ret = arg_map.emplace(arg_name, Arg{name.substr(eq_index, name.size() - eq_index), help, flags});
     assert(ret.second); // Make sure an insertion actually happened
@@ -626,11 +683,21 @@ void ArgsManager::AddArg(const std::string& name, const std::string& help, unsig
     }
 }
 
-void ArgsManager::AddHiddenArgs(const std::vector<std::string>& names, unsigned int flags)
+void ArgsManager::AddHiddenArgs(const std::vector<std::string>& names)
 {
     for (const std::string& name : names) {
-        AddArg(name, "", flags, OptionsCategory::HIDDEN);
+        AddArg(name, "", ArgsManager::ALLOW_ANY, OptionsCategory::HIDDEN);
     }
+}
+
+void ArgsManager::ClearArgs()
+{
+    LOCK(cs_args);
+    m_settings = {};
+    m_available_args.clear();
+    m_command_args.clear();
+    m_network_only_args.clear();
+    m_config_sections.clear();
 }
 
 void ArgsManager::CheckMultipleCLIArgs() const
@@ -640,7 +707,7 @@ void ArgsManager::CheckMultipleCLIArgs() const
     auto cmds = m_available_args.find(OptionsCategory::CLI_COMMANDS);
     if (cmds != m_available_args.end()) {
         for (const auto& [cmd, argspec] : cmds->second) {
-            if (IsArgSet(cmd)) {
+            if (!GetSetting_(cmd).isNull()) {
                 found.push_back(cmd);
             }
         }
@@ -656,8 +723,20 @@ std::string ArgsManager::GetHelpMessage() const
 
     std::string usage;
     LOCK(cs_args);
-    for (const auto& arg_map : m_available_args) {
-        switch(arg_map.first) {
+
+    const auto command_options = m_available_args.find(OptionsCategory::COMMAND_OPTIONS);
+    const auto for_matching_cmd_opts = [&](const std::set<std::string>& select, auto&& fn) EXCLUSIVE_LOCKS_REQUIRED(cs_args) {
+        if (select.empty()) return;
+        if (command_options == m_available_args.end()) return;
+        for (const auto& [name, info] : command_options->second) {
+            if (!show_debug && (info.m_flags & ArgsManager::DEBUG_ONLY)) continue;
+            if (!select.contains(name)) continue;
+            fn(name, info);
+        }
+    };
+
+    for (const auto& [category, category_args] : m_available_args) {
+        switch(category) {
             case OptionsCategory::OPTIONS:
                 usage += HelpMessageGroup("Options:");
                 break;
@@ -703,25 +782,27 @@ std::string ArgsManager::GetHelpMessage() const
             case OptionsCategory::CLI_COMMANDS:
                 usage += HelpMessageGroup("CLI Commands:");
                 break;
-            case OptionsCategory::STATS:
-                usage += HelpMessageGroup("Statistic options:");
+            case OptionsCategory::COMMAND_OPTIONS:
+            case OptionsCategory::HIDDEN:
                 break;
-            default:
-                break;
-        }
+        } // no default case, so the compiler can warn about missing cases
+
+        if (category == OptionsCategory::COMMAND_OPTIONS) continue;
 
         // When we get to the hidden options, stop
-        if (arg_map.first == OptionsCategory::HIDDEN) break;
+        if (category == OptionsCategory::HIDDEN) break;
 
-        for (const auto& arg : arg_map.second) {
-            if (show_debug || !(arg.second.m_flags & ArgsManager::DEBUG_ONLY)) {
-                std::string name;
-                if (arg.second.m_help_param.empty()) {
-                    name = arg.first;
-                } else {
-                    name = arg.first + arg.second.m_help_param;
+        for (const auto& [arg_name, arg_info] : category_args) {
+            if (show_debug || !(arg_info.m_flags & ArgsManager::DEBUG_ONLY)) {
+                usage += HelpMessageOpt(arg_name, arg_info.m_help_param, arg_info.m_help_text);
+
+                if (category == OptionsCategory::COMMANDS) {
+                    const auto cmd_args = m_command_args.find(arg_name);
+                    if (cmd_args == m_command_args.end()) continue;
+                    for_matching_cmd_opts(cmd_args->second, [&](const auto& cmdopt_name, const auto& cmdopt_info) {
+                        usage += HelpMessageOpt(cmdopt_name, cmdopt_info.m_help_param, cmdopt_info.m_help_text, /*subopt=*/true);
+                    });
                 }
-                usage += HelpMessageOpt(name, arg.second.m_help_text);
             }
         }
     }
@@ -735,23 +816,30 @@ bool HelpRequested(const ArgsManager& args)
 
 void SetupHelpOptions(ArgsManager& args)
 {
-    args.AddArg("-help", "Print this help message and exit (also -h or -?)", ArgsManager::DISALLOW_NEGATION, OptionsCategory::OPTIONS);
-    args.AddHiddenArgs({"-h", "-?"}, ArgsManager::DISALLOW_NEGATION);
+    args.AddArg("-help", "Print this help message and exit (also -h or -?)", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    args.AddHiddenArgs({"-h", "-?"});
 }
-
-static const int screenWidth = 79;
-static const int optIndent = 2;
-static const int msgIndent = 7;
 
 std::string HelpMessageGroup(const std::string &message) {
     return std::string(message) + std::string("\n\n");
 }
 
-std::string HelpMessageOpt(const std::string &option, const std::string &message) {
-    return std::string(optIndent,' ') + std::string(option) +
-           std::string("\n") + std::string(msgIndent,' ') +
-           FormatParagraph(message, screenWidth - msgIndent, msgIndent) +
-           std::string("\n\n");
+std::string HelpMessageOpt(std::string_view option, std::string_view help_param, std::string_view message, bool subopt)
+{
+    constexpr int screen_width = 79;
+    int opt_indent = 2;
+    int msg_indent = 7;
+
+    if (subopt) {
+        int bump = msg_indent - opt_indent;
+        opt_indent += bump; // opt_indent now at the old msg_indent level
+        msg_indent += bump; // indent by the same amount
+    }
+    int msg_width = screen_width - msg_indent;
+
+    return strprintf("%*s%s%s\n%*s%s\n\n",
+                     opt_indent, "", option, help_param,
+                     msg_indent, "", FormatParagraph(message, msg_width, msg_indent));
 }
 
 const std::vector<std::string> TEST_OPTIONS_DOC{
@@ -819,12 +907,6 @@ void ArgsManager::SetConfigFilePath(fs::path path)
     m_config_path = path;
 }
 
-fs::path ArgsManager::GetRWConfigFilePath() const
-{
-    LOCK(cs_args);
-    return *Assert(m_rwconf_path);
-}
-
 ChainType ArgsManager::GetChainType() const
 {
     std::variant<ChainType, std::string> arg = GetChainArg();
@@ -873,15 +955,22 @@ std::variant<ChainType, std::string> ArgsManager::GetChainArg() const
 
 bool ArgsManager::UseDefaultSection(const std::string& arg) const
 {
-    return m_network == ChainTypeToString(ChainType::MAIN) || m_network_only_args.count(arg) == 0;
+    AssertLockHeld(cs_args);
+    return m_network == ChainTypeToString(ChainType::MAIN) || !m_network_only_args.contains(arg);
+}
+
+common::SettingsValue ArgsManager::GetSetting_(const std::string& arg) const
+{
+    AssertLockHeld(cs_args);
+    return common::GetSetting(
+        m_settings, m_network, SettingName(arg), !UseDefaultSection(arg),
+        /*ignore_nonpersistent=*/false, /*get_chain_type=*/false);
 }
 
 common::SettingsValue ArgsManager::GetSetting(const std::string& arg) const
 {
     LOCK(cs_args);
-    return common::GetSetting(
-        m_settings, m_network, SettingName(arg), !UseDefaultSection(arg),
-        /*ignore_nonpersistent=*/false, /*get_chain_type=*/false);
+    return GetSetting_(arg);
 }
 
 std::vector<common::SettingsValue> ArgsManager::GetSettingsList(const std::string& arg) const
@@ -895,13 +984,14 @@ void ArgsManager::logArgsPrefix(
     const std::string& section,
     const std::map<std::string, std::vector<common::SettingsValue>>& args) const
 {
+    AssertLockHeld(cs_args);
     std::string section_str = section.empty() ? "" : "[" + section + "] ";
     for (const auto& arg : args) {
         for (const auto& value : arg.second) {
-            std::optional<unsigned int> flags = GetArgFlags('-' + arg.first);
+            std::optional<unsigned int> flags = GetArgFlags_('-' + arg.first);
             if (flags) {
                 std::string value_str = (*flags & SENSITIVE) ? "****" : value.write();
-                LogPrintf("%s %s%s=%s\n", prefix, section_str, arg.first, value_str);
+                LogInfo("%s %s%s=%s\n", prefix, section_str, arg.first, value_str);
             }
         }
     }
@@ -914,259 +1004,7 @@ void ArgsManager::LogArgs() const
         logArgsPrefix("Config file arg:", section.first, section.second);
     }
     for (const auto& setting : m_settings.rw_settings) {
-        LogPrintf("Setting file arg: %s = %s\n", setting.first, setting.second.write());
+        LogInfo("Setting file arg: %s = %s\n", setting.first, setting.second.write());
     }
-    logArgsPrefix("R/W config file arg:", "", m_settings.rw_config);
     logArgsPrefix("Command-line arg:", "", m_settings.command_line_options);
 }
-
-namespace {
-
-    // Like std::getline, but includes the EOL character in the result
-    bool getline_with_eol(std::istream& stream, std::string& result)
-    {
-        int current_char;
-        current_char = stream.get();
-        if (current_char == std::char_traits<char>::eof()) {
-            return false;
-        }
-        result.clear();
-        result.push_back(char(current_char));
-        while (current_char != '\n') {
-            current_char = stream.get();
-            if (current_char == std::char_traits<char>::eof()) {
-                break;
-            }
-            result.push_back(char(current_char));
-        }
-        return true;
-    }
-
-    const char * const ModifyRWConfigFile_ws_chars = " \t\r\n";
-
-    void ModifyRWConfigFile_SanityCheck(const std::string& s)
-    {
-        if (s.empty()) {
-            // Dereferencing .begin or .rbegin below is invalid unless the string has at least one character.
-            return;
-        }
-
-        static const char * const newline_chars = "\r\n";
-        static std::string ws_chars(ModifyRWConfigFile_ws_chars);
-        if (s.find_first_of(newline_chars) != std::string::npos) {
-            throw std::invalid_argument("New-line in config name/value");
-        }
-        if (ws_chars.find(*s.begin()) != std::string::npos || ws_chars.find(*s.rbegin()) != std::string::npos) {
-            throw std::invalid_argument("Config name/value has leading/trailing whitespace");
-        }
-    }
-
-    void ModifyRWConfigFile_WriteRemaining(std::ostream& stream_out, const std::map<std::string, std::string>& settings_to_change, std::set<std::string>& setFound)
-    {
-        for (const auto& setting_pair : settings_to_change) {
-            const std::string& key = setting_pair.first;
-            const std::string& val = setting_pair.second;
-            if (setFound.find(key) != setFound.end()) {
-                continue;
-            }
-            setFound.insert(key);
-            ModifyRWConfigFile_SanityCheck(key);
-            ModifyRWConfigFile_SanityCheck(val);
-            stream_out << key << "=" << val << "\n";
-        }
-    }
-} // namespace
-
-void ModifyRWConfigStream(std::istream& stream_in, std::ostream& stream_out, const std::map<std::string, std::string>& settings_to_change)
-{
-    static const char * const ws_chars = ModifyRWConfigFile_ws_chars;
-    std::set<std::string> setFound;
-    std::string s, lineend, linebegin, key;
-    std::string::size_type n, n2;
-    bool inside_group = false, have_eof_nl = true;
-    std::map<std::string, std::string>::const_iterator iterCS;
-    size_t lineno = 0;
-    while (getline_with_eol(stream_in, s)) {
-        ++lineno;
-
-        have_eof_nl = (!s.empty()) && (*s.rbegin() == '\n');
-        n = s.find('#');
-        const bool has_comment = (n != std::string::npos);
-        if (!has_comment) {
-            n = s.size();
-        }
-        if (n > 0) {
-            n2 = s.find_last_not_of(ws_chars, n - 1);
-            if (n2 != std::string::npos) {
-                n = n2 + 1;
-            }
-        }
-        n2 = s.find_first_not_of(ws_chars);
-        if (n2 == std::string::npos || n2 >= n) {
-            // Blank or comment-only line
-            stream_out << s;
-            continue;
-        }
-        lineend = s.substr(n);
-        linebegin = s.substr(0, n2);
-        s = s.substr(n2, n - n2);
-
-        // It is impossible for s to be empty here, due to the blank line check above
-        if (*s.begin() == '[' && *s.rbegin() == ']') {
-            // We don't use sections, so we could possibly just write out the rest of the file - but we need to check for unparsable lines, so we just set a flag to ignore settings from here on
-            ModifyRWConfigFile_WriteRemaining(stream_out, settings_to_change, setFound);
-            inside_group = true;
-            key.clear();
-
-            stream_out << linebegin << s << lineend;
-            continue;
-        }
-
-        n = s.find('=');
-        if (n == std::string::npos) {
-            // Bad line; this causes boost to throw an exception when parsing, so we comment out the entire file
-            stream_in.seekg(0, std::ios_base::beg);
-            stream_out.seekp(0, std::ios_base::beg);
-            if (!(stream_in.good() && stream_out.good())) {
-                throw std::ios_base::failure("Failed to rewind (to comment out existing file)");
-            }
-            // First, write out all the settings we intend to set
-            setFound.clear();
-            ModifyRWConfigFile_WriteRemaining(stream_out, settings_to_change, setFound);
-            // We then define a category to ensure new settings get added before the invalid stuff
-            stream_out << "[INVALID]\n";
-            // Then, describe the problem in a comment
-            stream_out << "# Error parsing line " << lineno << ": " << s << "\n";
-            // Finally, dump the rest of the file commented out
-            while (getline_with_eol(stream_in, s)) {
-                stream_out << "#" << s;
-            }
-            return;
-        }
-
-        if (!inside_group) {
-            // We don't support/use groups, so once we're inside key is always null to avoid setting anything
-            n2 = s.find_last_not_of(ws_chars, n - 1);
-            if (n2 == std::string::npos) {
-                n2 = n - 1;
-            } else {
-                ++n2;
-            }
-            key = s.substr(0, n2);
-        }
-        if ((!key.empty()) && (iterCS = settings_to_change.find(key)) != settings_to_change.end() && setFound.find(key) == setFound.end()) {
-            // This is the key we want to change
-            const std::string& val = iterCS->second;
-            setFound.insert(key);
-            ModifyRWConfigFile_SanityCheck(val);
-            if (has_comment) {
-                // Rather than change a commented line, comment it out entirely (the existing comment may relate to the value) and replace it
-                stream_out << key << "=" << val << "\n";
-                linebegin.insert(linebegin.begin(), '#');
-            } else {
-                // Just modify the value in-line otherwise
-                n2 = s.find_first_not_of(ws_chars, n + 1);
-                if (n2 == std::string::npos) {
-                    n2 = n + 1;
-                }
-                s = s.substr(0, n2) + val;
-            }
-        }
-        stream_out << linebegin << s << lineend;
-    }
-    if (setFound.size() < settings_to_change.size()) {
-        if (!have_eof_nl) {
-            stream_out << "\n";
-        }
-        ModifyRWConfigFile_WriteRemaining(stream_out, settings_to_change, setFound);
-    }
-}
-
-void ArgsManager::ModifyRWConfigFile(const std::map<std::string, std::string>& settings_to_change, const bool also_settings_json)
-{
-    LOCK(cs_args);
-    fs::path rwconf_path{GetRWConfigFilePath()};
-    fs::path rwconf_new_path{rwconf_path};
-    rwconf_new_path += ".new";
-    try {
-        fs::remove(rwconf_new_path);
-        std::ofstream streamRWConfigOut(rwconf_new_path, std::ios_base::out | std::ios_base::trunc);
-        if (fs::exists(rwconf_path)) {
-            std::ifstream streamRWConfig(rwconf_path);
-            ::ModifyRWConfigStream(streamRWConfig, streamRWConfigOut, settings_to_change);
-        } else {
-            std::istringstream streamIn;
-            ::ModifyRWConfigStream(streamIn, streamRWConfigOut, settings_to_change);
-        }
-    } catch (...) {
-        fs::remove(rwconf_new_path);
-        throw;
-    }
-    if (!RenameOver(rwconf_new_path, rwconf_path)) {
-        fs::remove(rwconf_new_path);
-        throw std::ios_base::failure(strprintf("Failed to replace %s", fs::PathToString(rwconf_new_path)));
-    }
-    for (const auto& setting_change : settings_to_change) {
-        m_settings.rw_config[setting_change.first] = {setting_change.second};
-    }
-    if (also_settings_json && !IsArgNegated("-settings")) {
-        // Also save to settings.json for Core (0.21+) compatibility
-        for (const auto& setting_change : settings_to_change) {
-            m_settings.rw_settings[setting_change.first] = setting_change.second;
-        }
-        WriteSettingsFile();
-    }
-    if (settings_to_change.count("prune")) {
-        m_rwconf_had_prune_option = true;
-    }
-}
-
-void ArgsManager::ModifyRWConfigFile(const std::string& setting_to_change, const std::string& new_value, const bool also_settings_json)
-{
-    std::map<std::string, std::string> settings_to_change;
-    settings_to_change[setting_to_change] = new_value;
-    ModifyRWConfigFile(settings_to_change, also_settings_json);
-}
-
-void ArgsManager::EraseRWConfigFile()
-{
-    LOCK(cs_args);
-    fs::path rwconf_path{GetRWConfigFilePath()};
-    if (!fs::exists(rwconf_path)) {
-        return;
-    }
-    fs::path rwconf_reset_path = rwconf_path;
-    rwconf_reset_path += ".reset";
-    if (!RenameOver(rwconf_path, rwconf_reset_path)) {
-        if (fs::remove(rwconf_path)) {
-            throw std::ios_base::failure(strprintf("Failed to remove %s", fs::PathToString(rwconf_path)));
-        }
-    }
-}
-
-namespace common {
-#ifdef WIN32
-WinCmdLineArgs::WinCmdLineArgs()
-{
-    wchar_t** wargv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    std::wstring_convert<std::codecvt_utf8_utf16<wchar_t>, wchar_t> utf8_cvt;
-    argv = new char*[argc];
-    args.resize(argc);
-    for (int i = 0; i < argc; i++) {
-        args[i] = utf8_cvt.to_bytes(wargv[i]);
-        argv[i] = &*args[i].begin();
-    }
-    LocalFree(wargv);
-}
-
-WinCmdLineArgs::~WinCmdLineArgs()
-{
-    delete[] argv;
-}
-
-std::pair<int, char**> WinCmdLineArgs::get()
-{
-    return std::make_pair(argc, argv);
-}
-#endif
-} // namespace common

@@ -1,4 +1,4 @@
-// Copyright (c) 2011-2022 The Bitcoin Core developers
+// Copyright (c) 2011-present The Bitcoin Core developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -122,9 +122,7 @@ CoinControlDialog::CoinControlDialog(CCoinControl& coin_control, WalletModel* _m
     {
         updateView();
         updateLabelLocked();
-        connect(_model->getOptionsModel(), &OptionsModel::displayUnitChanged, this, &CoinControlDialog::updateFontForMoney);
-        connect(_model->getOptionsModel(), &OptionsModel::fontForMoneyChanged, this, &CoinControlDialog::updateFontForMoney);
-        updateFontForMoney();
+        CoinControlDialog::updateLabels(m_coin_control, _model, this);
     }
 }
 
@@ -495,12 +493,8 @@ void CoinControlDialog::updateLabels(CCoinControl& m_coin_control, WalletModel *
 
     // actually update labels
     BitcoinUnit nDisplayUnit = BitcoinUnit::BTC;
-    QFont font_for_money;
     if (model && model->getOptionsModel())
-    {
         nDisplayUnit = model->getOptionsModel()->getDisplayUnit();
-        font_for_money = model->getOptionsModel()->getFontForMoney(nDisplayUnit);
-    }
 
     QLabel *l1 = dialog->findChild<QLabel *>("labelCoinControlQuantity");
     QLabel *l2 = dialog->findChild<QLabel *>("labelCoinControlAmount");
@@ -515,11 +509,11 @@ void CoinControlDialog::updateLabels(CCoinControl& m_coin_control, WalletModel *
 
     // stats
     l1->setText(QString::number(nQuantity));                                 // Quantity
-    l2->setText(BitcoinUnits::formatHtmlWithUnit(font_for_money, nDisplayUnit, nAmount));        // Amount
-    l3->setText(BitcoinUnits::formatHtmlWithUnit(font_for_money, nDisplayUnit, nPayFee));        // Fee
-    l4->setText(BitcoinUnits::formatHtmlWithUnit(font_for_money, nDisplayUnit, nAfterFee));      // After Fee
+    l2->setText(BitcoinUnits::formatWithUnit(nDisplayUnit, nAmount));        // Amount
+    l3->setText(BitcoinUnits::formatWithUnit(nDisplayUnit, nPayFee));        // Fee
+    l4->setText(BitcoinUnits::formatWithUnit(nDisplayUnit, nAfterFee));      // After Fee
     l5->setText(((nBytes > 0) ? ASYMP_UTF8 : "") + QString::number(nBytes));        // Bytes
-    l8->setText(BitcoinUnits::formatHtmlWithUnit(font_for_money, nDisplayUnit, nChange));        // Change
+    l8->setText(BitcoinUnits::formatWithUnit(nDisplayUnit, nChange));        // Change
     if (nPayFee > 0)
     {
         l3->setText(ASYMP_UTF8 + l3->text());
@@ -545,19 +539,6 @@ void CoinControlDialog::updateLabels(CCoinControl& m_coin_control, WalletModel *
     QLabel *label = dialog->findChild<QLabel *>("labelCoinControlInsuffFunds");
     if (label)
         label->setVisible(nChange < 0);
-}
-
-void CoinControlDialog::updateFontForMoney()
-{
-    if (!(model && model->getOptionsModel())) return;
-
-    updateLabels(m_coin_control, model, this);
-
-    const BitcoinUnit display_unit = model->getOptionsModel()->getDisplayUnit();
-    const QFont font_for_money = model->getOptionsModel()->getFontForMoney(display_unit);
-    for (QTreeWidgetItemIterator it(ui->treeWidget); *it; ++it) {
-        (*it)->setFont(COLUMN_AMOUNT, font_for_money);
-    }
 }
 
 void CoinControlDialog::changeEvent(QEvent* e)
@@ -694,8 +675,6 @@ void CoinControlDialog::updateView()
             if (ui->treeWidget->topLevelItem(i)->checkState(COLUMN_CHECKBOX) == Qt::PartiallyChecked)
                 ui->treeWidget->topLevelItem(i)->setExpanded(true);
     }
-
-    updateFontForMoney();
 
     // sort view
     sortView(sortColumn, sortOrder);

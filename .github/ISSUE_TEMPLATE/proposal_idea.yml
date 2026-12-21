@@ -1,0 +1,44 @@
+name: Proposal idea
+description: Suggest an improvement before writing code. Savings may be required before review (draft process).
+title: "[idea] "
+labels: ["proposal", "idea"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Read [doc/tolerant-governance.md](https://github.com/HansLove/bitcoin-tolerant/blob/HEAD/doc/tolerant-governance.md).
+        Consensus changes are out of scope for savings-based proposals.
+  - type: dropdown
+    id: tier
+    attributes:
+      label: Likely tier
+      options:
+        - "2 — Infrastructure"
+        - "3 — Block-space policy"
+        - "Unsure"
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: What should change
+      description: One short problem statement and the intended outcome.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it matters
+    validations:
+      required: true
+  - type: input
+    id: estimate
+    attributes:
+      label: Rough size
+      description: Estimated lines changed (order of magnitude is fine).
+      placeholder: "e.g. ~200"
+  - type: textarea
+    id: savings
+    attributes:
+      label: Savings / PoSD (optional in Phase 0)
+      description: Link or receipt if you already locked savings for this idea.

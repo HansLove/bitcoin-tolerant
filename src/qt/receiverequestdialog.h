@@ -1,4 +1,4 @@
-// Copyright (c) 2011-2020 The Bitcoin Core developers
+// Copyright (c) 2011-present The Bitcoin Core developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -8,9 +8,6 @@
 #include <qt/sendcoinsrecipient.h>
 
 #include <QDialog>
-#include <QList>
-#include <QTextEdit>
-#include <QWidget>
 
 class WalletModel;
 
@@ -36,9 +33,6 @@ private Q_SLOTS:
 
 private:
     Ui::ReceiveRequestDialog *ui;
-    void updateInfoWidget();
-    QTextEdit *m_info_widget;
-    QList<QWidget*> m_info_grid;
     WalletModel* model{nullptr};
     SendCoinsRecipient info;
 };

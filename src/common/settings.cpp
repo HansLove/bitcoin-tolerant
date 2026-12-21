@@ -1,16 +1,15 @@
-// Copyright (c) 2019-2022 The Bitcoin Core developers
+// Copyright (c) 2019-present The Bitcoin Core developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <common/settings.h>
-
 #include <bitcoin-build-config.h> // IWYU pragma: keep
+
+#include <common/settings.h>
 
 #include <tinyformat.h>
 #include <univalue.h>
 #include <util/fs.h>
 
-#include <algorithm>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -24,7 +23,6 @@ namespace {
 enum class Source {
    FORCED,
    COMMAND_LINE,
-   CONFIG_FILE_RW,
    RW_SETTINGS,
    CONFIG_FILE_NETWORK_SECTION,
    CONFIG_FILE_DEFAULT_SECTION
@@ -48,10 +46,6 @@ static void MergeSettings(const Settings& settings, const std::string& section, 
     // Merge in the command-line options
     if (auto* values = FindKey(settings.command_line_options, name)) {
         fn(SettingsSpan(*values), Source::COMMAND_LINE);
-    }
-    // Merge in the rw config file
-    if (auto* values = FindKey(settings.rw_config, name)) {
-        fn(SettingsSpan(*values), Source::CONFIG_FILE_RW);
     }
     // Merge in the read-write settings
     if (const SettingsValue* value = FindKey(settings.rw_settings, name)) {
@@ -83,7 +77,7 @@ bool ReadSettings(const fs::path& path, std::map<std::string, SettingsValue>& va
     if (!fs::exists(path)) return true;
 
     std::ifstream file;
-    file.open(path);
+    file.open(path.std_path());
     if (!file.is_open()) {
       errors.emplace_back(strprintf("%s. Please check permissions.", fs::PathToString(path)));
       return false;
@@ -91,7 +85,7 @@ bool ReadSettings(const fs::path& path, std::map<std::string, SettingsValue>& va
 
     SettingsValue in;
     if (!in.read(std::string{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()})) {
-        errors.emplace_back(strprintf("Settings file %s does not contain valid JSON. This is probably caused by disk corruption or a crash, "
+        errors.emplace_back(strprintf("Settings file %s does not contain valid JSON. This may be caused by a crash, power loss, full disk, or storage error, "
                                       "and can be fixed by removing the file, which will reset settings to default values.",
                                       fs::PathToString(path)));
         return false;
@@ -138,13 +132,21 @@ bool WriteSettings(const fs::path& path,
         out.pushKVEnd(value.first, value.second);
     }
     std::ofstream file;
-    file.open(path);
+    file.open(path.std_path());
     if (file.fail()) {
         errors.emplace_back(strprintf("Error: Unable to open settings file %s for writing", fs::PathToString(path)));
         return false;
     }
     file << out.write(/* prettyIndent= */ 4, /* indentLevel= */ 1) << std::endl;
+    if (file.fail()) {
+        errors.emplace_back(strprintf("Error: Unable to write settings file %s", fs::PathToString(path)));
+        return false;
+    }
     file.close();
+    if (file.fail()) {
+        errors.emplace_back(strprintf("Error: Unable to close settings file %s", fs::PathToString(path)));
+        return false;
+    }
     return true;
 }
 
@@ -170,7 +172,7 @@ SettingsValue GetSetting(const Settings& settings,
         // the config file the precedence is reversed for all settings except
         // chain type settings.
         const bool reverse_precedence =
-            (source == Source::CONFIG_FILE_RW || source == Source::CONFIG_FILE_NETWORK_SECTION || source == Source::CONFIG_FILE_DEFAULT_SECTION) &&
+            (source == Source::CONFIG_FILE_NETWORK_SECTION || source == Source::CONFIG_FILE_DEFAULT_SECTION) &&
             !get_chain_type;
 
         // Weird behavior preserved for backwards compatibility: Negated
@@ -222,7 +224,7 @@ std::vector<SettingsValue> GetSettingsList(const Settings& settings,
         // settings will be brought back from the dead (but earlier command
         // line settings will still be ignored).
         const bool add_zombie_config_values =
-            (source == Source::CONFIG_FILE_RW || source == Source::CONFIG_FILE_NETWORK_SECTION || source == Source::CONFIG_FILE_DEFAULT_SECTION) &&
+            (source == Source::CONFIG_FILE_NETWORK_SECTION || source == Source::CONFIG_FILE_DEFAULT_SECTION) &&
             !prev_negated_empty;
 
         // Ignore settings in default config section if requested.

@@ -1,18 +1,18 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
-// Copyright (c) 2009-2023 The Bitcoin Core developers
+// Copyright (c) 2009-present The Bitcoin Core developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <util/fs_helpers.h>
-
 #include <bitcoin-build-config.h> // IWYU pragma: keep
 
-#include <logging.h>
+#include <util/fs_helpers.h>
 #include <random.h>
 #include <sync.h>
 #include <tinyformat.h>
+#include <util/byte_units.h>
 #include <util/check.h>
 #include <util/fs.h>
+#include <util/log.h>
 #include <util/syserror.h>
 
 #include <cerrno>
@@ -27,25 +27,19 @@
 #include <utility>
 
 #ifndef WIN32
-// for posix_fallocate, in cmake/introspection.cmake we check if it is present after this
-#ifdef __linux__
-
-#ifdef _POSIX_C_SOURCE
-#undef _POSIX_C_SOURCE
-#endif
-
-#define _POSIX_C_SOURCE 200112L
-
-#endif // __linux__
-
 #include <fcntl.h>
 #include <sys/resource.h>
+#include <sys/types.h>
 #include <unistd.h>
 #else
-#include <io.h> /* For _get_osfhandle, _chsize */
-#include <shlobj.h> /* For SHGetSpecialFolderPathW */
-#include <windows.h>
+#include <io.h>
+#include <shlobj.h>
 #endif // WIN32
+
+#ifdef __APPLE__
+#include <sys/mount.h>
+#include <sys/param.h>
+#endif
 
 /** Mutex to protect dir_locks. */
 static GlobalMutex cs_dir_locks;
@@ -62,7 +56,7 @@ LockResult LockDirectory(const fs::path& directory, const fs::path& lockfile_nam
     fs::path pathLockFile = directory / lockfile_name;
 
     // If a lock for this directory already exists in the map, don't try to re-lock it
-    if (dir_locks.count(fs::PathToString(pathLockFile))) {
+    if (dir_locks.contains(fs::PathToString(pathLockFile))) {
         return LockResult::Success;
     }
 
@@ -98,7 +92,7 @@ void ReleaseDirectoryLocks()
 
 bool CheckDiskSpace(const fs::path& dir, uint64_t additional_bytes)
 {
-    constexpr uint64_t min_disk_space = 52428800; // 50 MiB
+    constexpr uint64_t min_disk_space{50_MiB};
 
     uint64_t free_bytes_available = fs::space(dir).available;
     return free_bytes_available >= min_disk_space + additional_bytes;
@@ -162,32 +156,26 @@ bool TruncateFile(FILE* file, unsigned int length)
 #endif
 }
 
-/**
- * this function tries to raise the file descriptor limit to the requested number.
- * It returns the actual file descriptor limit (which may be more or less than nMinFD)
- */
-int RaiseFileDescriptorLimit(int nMinFD)
+int RaiseFileDescriptorLimit(int min_fd)
 {
-    Assert(nMinFD >= 0);
+    Assert(min_fd >= 0);
 #if defined(WIN32)
     return 2048;
 #else
     struct rlimit limitFD;
     if (getrlimit(RLIMIT_NOFILE, &limitFD) != -1) {
         // If the current soft limit is already higher, don't raise it
-        if (limitFD.rlim_cur != RLIM_INFINITY && std::cmp_less(limitFD.rlim_cur, nMinFD)) {
+        if (limitFD.rlim_cur != RLIM_INFINITY && std::cmp_less(limitFD.rlim_cur, min_fd)) {
             const auto current_limit{limitFD.rlim_cur};
-            limitFD.rlim_cur = std::in_range<rlim_t>(nMinFD) ? static_cast<rlim_t>(nMinFD) : limitFD.rlim_max;
+            static_assert(std::in_range<rlim_t>(std::numeric_limits<int>::max()));
+            limitFD.rlim_cur = static_cast<rlim_t>(min_fd);
             // Don't raise soft limit beyond hard limit
-            if (limitFD.rlim_max != RLIM_INFINITY && (
-                limitFD.rlim_cur > limitFD.rlim_max
-                )
-            ) {
+            if ((limitFD.rlim_max != RLIM_INFINITY) && (limitFD.rlim_cur > limitFD.rlim_max)) {
                 limitFD.rlim_cur = limitFD.rlim_max;
             }
             if (current_limit != limitFD.rlim_cur) {
-            setrlimit(RLIMIT_NOFILE, &limitFD);
-            getrlimit(RLIMIT_NOFILE, &limitFD);
+                setrlimit(RLIMIT_NOFILE, &limitFD);
+                getrlimit(RLIMIT_NOFILE, &limitFD);
             }
         }
         // Check the (possibly raised) current soft limit against the special
@@ -201,7 +189,7 @@ int RaiseFileDescriptorLimit(int nMinFD)
         }
         return static_cast<int>(limitFD.rlim_cur);
     }
-    return nMinFD; // getrlimit failed, assume it's fine
+    return min_fd; // getrlimit failed, assume it's fine
 #endif
 }
 
@@ -216,14 +204,11 @@ void AllocateFileRange(FILE* file, unsigned int offset, unsigned int length)
     HANDLE hFile = (HANDLE)_get_osfhandle(_fileno(file));
     LARGE_INTEGER nFileSize;
     int64_t nEndPos = (int64_t)offset + length;
-    if (GetFileSizeEx(hFile, &nFileSize) && (int64_t{nFileSize.u.HighPart} << 32 | nFileSize.u.LowPart) <= nEndPos) {
-        nFileSize.u.LowPart = nEndPos & 0xFFFFFFFF;
-        nFileSize.u.HighPart = nEndPos >> 32;
-        if (SetFilePointerEx(hFile, nFileSize, 0, FILE_BEGIN)) {
-            SetEndOfFile(hFile);
-        }
-    }
-#elif 0
+    nFileSize.u.LowPart = nEndPos & 0xFFFFFFFF;
+    nFileSize.u.HighPart = nEndPos >> 32;
+    SetFilePointerEx(hFile, nFileSize, 0, FILE_BEGIN);
+    SetEndOfFile(hFile);
+#elif defined(__APPLE__)
     // OSX specific version
     // NOTE: Contrary to other OS versions, the OSX version assumes that
     // NOTE: offset is the size of the file.
@@ -241,79 +226,23 @@ void AllocateFileRange(FILE* file, unsigned int offset, unsigned int length)
 #else
 #if defined(HAVE_POSIX_FALLOCATE)
     // Version using posix_fallocate
-    if (0 == posix_fallocate(fileno(file), offset, length)) return;
+    off_t nEndPos = (off_t)offset + length;
+    if (0 == posix_fallocate(fileno(file), 0, nEndPos)) return;
 #endif
     // Fallback version
     // TODO: just write one byte per block
-    uint8_t buf[65536];
+    static const char buf[65536] = {};
     if (fseek(file, offset, SEEK_SET)) {
         return;
     }
-    clearerr(file);
     while (length > 0) {
         unsigned int now = 65536;
         if (length < now)
             now = length;
-        const size_t rlen = fread(buf, 1, now, file);
-        if (rlen < now) {
-            if (ferror(file)) {
-                // Don't clobber anything, just give up
-                clearerr(file);
-                return;
-            }
-            memset(&buf[rlen], 0, now - rlen);
-            if (0 != fseek(file, -rlen, SEEK_CUR)) {
-                return;
-            }
-        }
         fwrite(buf, 1, now, file); // allowed to fail; this function is advisory anyway
         length -= now;
     }
 #endif
-}
-
-FILE* AdviseSequential(FILE *file) {
-#ifdef _POSIX_C_SOURCE
-# if _POSIX_C_SOURCE >= 200112L
-    // Since this whole thing is advisory anyway, we can ignore any errors
-    // encountered up to and including the posix_fadvise call. However, we must
-    // rewind the file to the appropriate position if we've changed the seek
-    // offset.
-    if (file == nullptr) {
-        return nullptr;
-    }
-    const int fd = fileno(file);
-    if (fd == -1) {
-        return file;
-    }
-    const off_t start = lseek(fd, 0, SEEK_CUR);
-    if (start == -1) {
-        return file;
-    }
-    posix_fadvise(fd, start, 0, POSIX_FADV_WILLNEED);
-    posix_fadvise(fd, start, 0, POSIX_FADV_SEQUENTIAL);
-# endif
-#endif
-    return file;
-}
-
-int CloseAndUncache(FILE *file) {
-#ifdef _POSIX_C_SOURCE
-# if _POSIX_C_SOURCE >= 200112L
-    // Ignore any errors up to and including the posix_fadvise call since it's
-    // advisory.
-    if (file != nullptr) {
-        const int fd = fileno(file);
-        if (fd != -1) {
-            const off_t end = lseek(fd, 0, SEEK_END);
-            if (end != (off_t)-1) {
-                posix_fadvise(fd, 0, end, POSIX_FADV_DONTNEED);
-            }
-        }
-    }
-# endif
-#endif
-    return std::fclose(file);
 }
 
 #ifdef WIN32
@@ -359,55 +288,23 @@ std::string PermsToSymbolicString(fs::perms p)
 {
     std::string perm_str(9, '-');
 
-    auto set_perm = [&](size_t pos, fs::perms required_perm, char letter, char else_letter = '\0') {
+    auto set_perm = [&](size_t pos, fs::perms required_perm, char letter) {
         if ((p & required_perm) != fs::perms::none) {
             perm_str[pos] = letter;
-        } else if (else_letter) {
-            perm_str[pos] = else_letter;
         }
     };
 
     set_perm(0, fs::perms::owner_read,   'r');
     set_perm(1, fs::perms::owner_write,  'w');
-    if ((p & fs::perms::owner_exec) != fs::perms::none) {
-        set_perm(2, fs::perms::set_uid,  's', 'x');
-    } else {
-        set_perm(2, fs::perms::set_uid,  'S');
-    }
-
+    set_perm(2, fs::perms::owner_exec,   'x');
     set_perm(3, fs::perms::group_read,   'r');
     set_perm(4, fs::perms::group_write,  'w');
-    if ((p & fs::perms::group_exec) != fs::perms::none) {
-        set_perm(5, fs::perms::set_gid,  's', 'x');
-    } else {
-        set_perm(5, fs::perms::set_gid,  'S');
-    }
-
+    set_perm(5, fs::perms::group_exec,   'x');
     set_perm(6, fs::perms::others_read,  'r');
     set_perm(7, fs::perms::others_write, 'w');
-    if ((p & fs::perms::others_exec)  != fs::perms::none) {
-        set_perm(8, fs::perms::sticky_bit, 't', 'x');
-    } else {
-        set_perm(8, fs::perms::sticky_bit, 'T');
-    }
+    set_perm(8, fs::perms::others_exec,  'x');
 
     return perm_str;
-}
-
-static std::optional<unsigned> StringToOctal(const std::string& str)
-{
-    unsigned ret = 0;
-    for (char c : str) {
-        if (c < '0' || c > '7') return std::nullopt;
-        ret = (ret << 3) | (c - '0');
-    }
-    return ret;
-}
-
-static auto ConvertPermsToOctal(const std::string& str) noexcept -> std::optional<unsigned>
-{
-    if ((str.length() == 3) || (str.length() == 4)) return StringToOctal(str);
-    return std::nullopt;
 }
 
 std::optional<fs::perms> InterpretPermString(const std::string& s)
@@ -421,8 +318,6 @@ std::optional<fs::perms> InterpretPermString(const std::string& s)
         return fs::perms::owner_read | fs::perms::owner_write |
                fs::perms::group_read |
                fs::perms::others_read;
-    } else if (auto octal_perms = ConvertPermsToOctal(s)) {
-        return static_cast<fs::perms>(*octal_perms);
     } else {
         return std::nullopt;
     }
@@ -435,7 +330,14 @@ bool IsDirWritable(const fs::path& dir_path)
     FastRandomContext rng;
     const auto tmp = dir_path / fs::PathFromString(strprintf(".tmp_%d", rng.rand64()));
 
-    if (const auto created{fsbridge::fopen(tmp, "wbx")}) {
+    const char* mode;
+#ifdef __MINGW64__
+    mode = "w"; // Temporary workaround for https://github.com/bitcoin/bitcoin/issues/30210
+#else
+    mode = "wx";
+#endif
+
+    if (const auto created{fsbridge::fopen(tmp, mode)}) {
         std::fclose(created);
         std::error_code ec;
         fs::remove(tmp, ec); // clean up, ignore errors
@@ -444,15 +346,14 @@ bool IsDirWritable(const fs::path& dir_path)
     return false;
 }
 
-bool IsSymlink(const fs::path& path)
+#ifdef __APPLE__
+FSType GetFilesystemType(const fs::path& path)
 {
-#ifdef WIN32
-    DWORD file_attrs = GetFileAttributesW(path.wstring().c_str());
-    if (file_attrs == INVALID_FILE_ATTRIBUTES) {
-        throw fs::filesystem_error("Unable to get file attributes", fs::PathToString(path), std::make_error_code(std::errc::invalid_argument));
+    if (struct statfs fs_info; statfs(path.c_str(), &fs_info)) {
+        return FSType::ERROR;
+    } else if (std::string_view{fs_info.f_fstypename} == "exfat") {
+        return FSType::EXFAT;
     }
-    return (file_attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
-#else
-    return fs::is_symlink(path);
-#endif
+    return FSType::OTHER;
 }
+#endif

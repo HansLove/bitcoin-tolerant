@@ -1,4 +1,4 @@
-// Copyright (c) 2011-2022 The Bitcoin Core developers
+// Copyright (c) 2011-present The Bitcoin Core developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -11,10 +11,11 @@
 #include <univalue.h>
 
 namespace wallet {
-RPCHelpMan signmessage()
+RPCMethod signmessage()
 {
-    return RPCHelpMan{"signmessage",
-        "\nSign a message with the private key of an address" +
+    return RPCMethod{
+        "signmessage",
+        "Sign a message with the private key of an address" +
           HELP_REQUIRING_PASSPHRASE,
         {
             {"address", RPCArg::Type::STR, RPCArg::Optional::NO, "The bitcoin address to use for the private key."},
@@ -33,7 +34,7 @@ RPCHelpMan signmessage()
             "\nAs a JSON-RPC call\n"
             + HelpExampleRpc("signmessage", "\"1D1ZrZNe3JUo7ZycKEYQQiQAWd9y54F4XX\", \"my message\"")
         },
-        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
+        [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
         {
             const std::shared_ptr<const CWallet> pwallet = GetWalletForJSONRPCRequest(request);
             if (!pwallet) return UniValue::VNULL;
@@ -51,14 +52,12 @@ RPCHelpMan signmessage()
             }
 
             const PKHash* pkhash = std::get_if<PKHash>(&dest);
-            MessageSignatureFormat sig_format{MessageSignatureFormat::LEGACY};
-            // TODO: Make sig_format choosable
             if (!pkhash) {
-                sig_format = MessageSignatureFormat::SIMPLE;
+                throw JSONRPCError(RPC_TYPE_ERROR, "Address does not refer to key");
             }
 
             std::string signature;
-            SigningResult err = pwallet->SignMessage(sig_format, strMessage, dest, signature);
+            SigningResult err = pwallet->SignMessage(strMessage, *pkhash, signature);
             if (err == SigningResult::SIGNING_FAILED) {
                 throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, SigningResultString(err));
             } else if (err != SigningResult::OK) {

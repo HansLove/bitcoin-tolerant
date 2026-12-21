@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright (c) 2020-2021 The Bitcoin Core developers
+# Copyright (c) 2020-present The Bitcoin Core developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test block-relay-only anchors functionality"""
@@ -8,9 +8,9 @@ import os
 
 from test_framework.p2p import P2PInterface, P2P_SERVICES
 from test_framework.socks5 import Socks5Configuration, Socks5Server
-from test_framework.messages import CAddress, hash256, ser_compact_size
+from test_framework.messages import CAddress, hash256
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import check_node_connections, assert_equal, p2p_port
+from test_framework.util import check_node_connections, assert_equal
 
 INBOUND_CONNECTIONS = 5
 BLOCK_RELAY_CONNECTIONS = 2
@@ -92,7 +92,9 @@ class AnchorsTest(BitcoinTestFramework):
         onion_conf = Socks5Configuration()
         onion_conf.auth = True
         onion_conf.unauth = True
-        onion_conf.addr = ('127.0.0.1', p2p_port(self.num_nodes))
+        # Use port=0 for dynamic allocation to avoid conflicts with concurrent
+        # tests or ports in TIME_WAIT state from previous test runs.
+        onion_conf.addr = ('127.0.0.1', 0)
         onion_conf.keep_alive = True
         onion_proxy = Socks5Server(onion_conf)
         onion_proxy.start()
@@ -113,7 +115,7 @@ class AnchorsTest(BitcoinTestFramework):
         caddr.ip, port_str = ONION_ADDR.split(":")
         caddr.port = int(port_str)
         # TorV3 addrv2 serialization:
-        # time(4) | services(CompactSize) | networkID(1) | address length(CompactSize) | address(32)
+        # time(4) | services(1) | networkID(1) | address length(1) | address(32)
         expected_pubkey = caddr.serialize_v2()[7:39].hex()
 
         # position of services byte of first addr in anchors.dat
@@ -122,7 +124,7 @@ class AnchorsTest(BitcoinTestFramework):
         data = bytes()
         with open(node_anchors_path, "rb") as file_handler:
             data = file_handler.read()
-            assert_equal(data[services_index], 0x00)  # services == NONE (CompactSize encoded as 1 byte)
+            assert_equal(data[services_index], 0x00)  # services == NONE
             anchors2 = data.hex()
             assert expected_pubkey in anchors2
 
@@ -131,14 +133,12 @@ class AnchorsTest(BitcoinTestFramework):
             # This is necessary because on restart we will not attempt an anchor connection
             # to a host without our required services, even if its address is in the anchors.dat file
             new_data = bytearray(data)[:-32]
-            # Replace the 1-byte services field (0x00) with the CompactSize-encoded P2P_SERVICES (5 bytes for 0x08000009)
-            services_bytes = ser_compact_size(P2P_SERVICES)
-            new_data = new_data[:services_index] + services_bytes + new_data[services_index+1:]
+            new_data[services_index] = P2P_SERVICES
             new_data_hash = hash256(new_data)
             file_handler.write(new_data + new_data_hash)
 
         self.log.info("Restarting node attempts to reconnect to anchors")
-        with self.nodes[0].assert_debug_log([f"Trying to make an anchor connection to {ONION_ADDR}"]):
+        with self.nodes[0].assert_debug_log([f"Trying to make an anchor connection to {ONION_ADDR}"], timeout=2):
             self.start_node(0, extra_args=[f"-onion={onion_conf.addr[0]}:{onion_conf.addr[1]}"])
 
 

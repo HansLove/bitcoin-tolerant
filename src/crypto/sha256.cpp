@@ -1,8 +1,6 @@
-// Copyright (c) 2014-2022 The Bitcoin Core developers
+// Copyright (c) 2014-present The Bitcoin Core developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
-
-#include <bitcoin-build-config.h> // IWYU pragma: keep
 
 #include <crypto/sha256.h>
 #include <crypto/common.h>
@@ -12,7 +10,7 @@
 #include <cstring>
 
 #if !defined(DISABLE_OPTIMIZED_SHA256)
-#include <compat/cpuid.h>
+#include <compat/cpuid.h> // IWYU pragma: keep
 
 #if defined(__linux__) && defined(ENABLE_ARM_SHANI)
 #include <sys/auxv.h>
@@ -61,15 +59,6 @@ namespace sha256d64_arm_shani
 void Transform_2way(unsigned char* out, const unsigned char* in);
 }
 #endif // DISABLE_OPTIMIZED_SHA256
-
-#if defined(__linux__) && defined(ENABLE_POWER8)
-#include <sys/auxv.h>
-namespace sha256_power8
-{
-void Transform_4way(unsigned char* out, const unsigned char* in);
-}
-#endif
-
 
 // Internal implementation code.
 namespace
@@ -660,13 +649,7 @@ std::string SHA256AutoDetect(sha256_implementation::UseImplementation use_implem
         ret += ";avx2(8way)";
     }
 #endif
-#elif (defined(__linux__)) && defined(ENABLE_POWER8)
-    if (getauxval(AT_HWCAP2) & 0x02000000) {
-        TransformD64_4way = sha256_power8::Transform_4way;
-        assert(SelfTest());
-        return "power8(4way),C(1way)";
-    }
-#endif
+#endif // defined(HAVE_GETCPUID)
 
 #if defined(ENABLE_ARM_SHANI)
     bool have_arm_shani = false;

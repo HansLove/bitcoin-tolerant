@@ -1,21 +1,17 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
-// Copyright (c) 2009-2022 The Bitcoin Core developers
+// Copyright (c) 2009-present The Bitcoin Core developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <banman.h>
 
 #include <common/system.h>
-#include <logging.h>
 #include <netaddress.h>
 #include <node/interface_ui.h>
-#include <scheduler.h>
 #include <sync.h>
+#include <util/log.h>
 #include <util/time.h>
 #include <util/translation.h>
-
-#include <algorithm>
-#include <limits>
 
 
 BanMan::BanMan(fs::path ban_file, CClientUIInterface* client_interface, int64_t default_ban_time)
@@ -30,56 +26,6 @@ BanMan::~BanMan()
     DumpBanlist();
 }
 
-void BanMan::SetScheduler(CScheduler& scheduler)
-{
-    LOCK(m_banned_mutex);
-    m_scheduler = &scheduler;
-}
-
-void BanMan::EnsureSweepScheduled()
-{
-    LOCK(m_banned_mutex);
-    if (!m_scheduler) return;
-    if (m_sweep_started) return;
-    m_sweep_started = true;
-    SweepBannedAndSchedule();
-}
-
-void BanMan::SweepBannedAndSchedule()
-{
-    SweepBanned();
-    ScheduleNextSweep();
-}
-
-void BanMan::SweepBannedAndSchedule(uint64_t expected_seq)
-{
-    LOCK(m_banned_mutex);
-    if (expected_seq != m_sweep_seq) return;
-    SweepBannedAndSchedule();
-}
-
-void BanMan::ScheduleNextSweep()
-{
-    AssertLockHeld(m_banned_mutex);
-
-    m_next_sweep_time = std::numeric_limits<int64_t>::max();
-    if (!m_scheduler) return;
-    if (m_banned.empty()) return;
-
-    int64_t earliest = std::numeric_limits<int64_t>::max();
-    for (const auto& [subnet, entry] : m_banned) {
-        if (entry.nBanUntil < earliest) {
-            earliest = entry.nBanUntil;
-        }
-    }
-
-    m_next_sweep_time = earliest;
-    uint64_t seq = ++m_sweep_seq;
-    int64_t now = GetTime();
-    auto delay = std::chrono::seconds(std::max<int64_t>(0, earliest - now));
-    m_scheduler->scheduleFromNow([this, seq] { SweepBannedAndSchedule(seq); }, delay);
-}
-
 void BanMan::LoadBanlist()
 {
     LOCK(m_banned_mutex);
@@ -90,10 +36,10 @@ void BanMan::LoadBanlist()
     if (m_ban_db.Read(m_banned)) {
         SweepBanned(); // sweep out unused entries
 
-        LogDebug(BCLog::NET, "Loaded %d banned node addresses/subnets  %dms\n", m_banned.size(),
+        LogDebug(BCLog::NET, "Loaded %d banned node addresses/subnets %dms", m_banned.size(),
                  Ticks<std::chrono::milliseconds>(SteadyClock::now() - start));
     } else {
-        LogPrintf("Recreating the banlist database\n");
+        LogInfo("Recreating the banlist database");
         m_banned = {};
         m_is_dirty = true;
     }
@@ -119,7 +65,7 @@ void BanMan::DumpBanlist()
         m_is_dirty = true;
     }
 
-    LogDebug(BCLog::NET, "Flushed %d banned node addresses/subnets to disk  %dms\n", banmap.size(),
+    LogDebug(BCLog::NET, "Flushed %d banned node addresses/subnets to disk %dms", banmap.size(),
              Ticks<std::chrono::milliseconds>(SteadyClock::now() - start));
 }
 
@@ -198,13 +144,6 @@ void BanMan::Ban(const CSubNet& sub_net, int64_t ban_time_offset, bool since_uni
         if (m_banned[sub_net].nBanUntil < ban_entry.nBanUntil) {
             m_banned[sub_net] = ban_entry;
             m_is_dirty = true;
-            if (m_sweep_started && ban_entry.nBanUntil < m_next_sweep_time) {
-                m_next_sweep_time = ban_entry.nBanUntil;
-                uint64_t seq = ++m_sweep_seq;
-                int64_t now = GetTime();
-                auto delay = std::chrono::seconds(std::max<int64_t>(0, m_next_sweep_time - now));
-                m_scheduler->scheduleFromNow([this, seq] { SweepBannedAndSchedule(seq); }, delay);
-            }
         } else
             return;
     }
@@ -250,7 +189,7 @@ void BanMan::SweepBanned()
     while (it != m_banned.end()) {
         CSubNet sub_net = (*it).first;
         CBanEntry ban_entry = (*it).second;
-        if (!sub_net.IsValid() || now >= ban_entry.nBanUntil) {
+        if (!sub_net.IsValid() || now > ban_entry.nBanUntil) {
             m_banned.erase(it++);
             m_is_dirty = true;
             notify_ui = true;

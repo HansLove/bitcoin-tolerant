@@ -1,4 +1,4 @@
-// Copyright (c) 2021-2022 The Bitcoin Core developers
+// Copyright (c) 2021-present The Bitcoin Core developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -13,10 +13,9 @@
 #include <optional>
 #include <type_traits>
 
-template <class T>
+template <std::integral T>
 [[nodiscard]] bool AdditionOverflow(const T i, const T j) noexcept
 {
-    static_assert(std::is_integral<T>::value, "Integral required.");
     if constexpr (std::numeric_limits<T>::is_signed) {
         return (i > 0 && j > std::numeric_limits<T>::max() - i) ||
                (i < 0 && j < std::numeric_limits<T>::min() - i);
@@ -33,7 +32,15 @@ template <class T>
     return i + j;
 }
 
-template <class T>
+template <std::unsigned_integral T, std::unsigned_integral U>
+[[nodiscard]] constexpr bool TrySub(T& i, const U j) noexcept
+{
+    if (i < T{j}) return false;
+    i -= T{j};
+    return true;
+}
+
+template <std::integral T>
 [[nodiscard]] T SaturatingAdd(const T i, const T j) noexcept
 {
     if constexpr (std::numeric_limits<T>::is_signed) {
@@ -52,17 +59,17 @@ template <class T>
 }
 
 /**
- * @brief Integer ceiling division (for non-negative values).
+ * @brief Integer ceiling division (for unsigned values).
  *
  * Computes the smallest integer q such that q * divisor >= dividend.
- * Both dividend and divisor must be non-negative, and divisor must be non-zero.
+ * Both dividend and divisor must be unsigned, and divisor must be non-zero.
  *
  * The implementation avoids overflow that can occur with `(dividend + divisor - 1) / divisor`.
  */
-template <std::integral Dividend, std::integral Divisor>
+template <std::unsigned_integral Dividend, std::unsigned_integral Divisor>
 [[nodiscard]] constexpr auto CeilDiv(const Dividend dividend, const Divisor divisor)
 {
-    Assert(dividend >= 0 && divisor > 0);
+    assert(divisor > 0);
     return dividend / divisor + (dividend % divisor != 0);
 }
 

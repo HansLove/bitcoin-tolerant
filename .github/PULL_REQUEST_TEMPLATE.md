@@ -1,28 +1,40 @@
 <!--
-*** Please remove the following help text before submitting: ***
+Bitcoin Tolerant — pull request checklist.
 
-Before opening a pull request to Bitcoin Knots, please first consider if it
-is appropriate for Bitcoin Core and, if so, rebase it and [open a pull request](https://github.com/bitcoin/bitcoin/compare)
-there first! Bitcoin Core has a strict and slow review process, but since
-Knots is more relaxed, feel free to request a merge of your Core PR into
-Knots even while it's waiting on Core.
+Read doc/tolerant-governance.md (draft). Consensus (tier 1) changes are
+upstream-only and are not admitted via savings.
 
+Governance by savings is a design draft: locks buy review attention, never
+automatic merges. Prefer opening via https://bitcointolerant.com/propose.
 -->
 
-<!--
-Please provide clear motivation for your patch and explain how it improves
-Bitcoin Knots user experience or Bitcoin Knots developer experience
-significantly:
+### Motivation
 
-* Any test improvements or new tests that improve coverage are always welcome.
-* All other changes should have accompanying unit tests (see `src/test/`) or
-  functional tests (see `test/`). Contributors should note which tests cover
-  modified code. If no tests exist for a region of modified code, new tests
-  should accompany the change.
-* Bug fixes are most welcome when they come with steps to reproduce or an
-  explanation of the potential issue as well as reasoning for the way the bug
-  was fixed.
-* Features are typically welcome.
-* Refactoring changes are never accepted in Knots, and must be performed in
-  Bitcoin Core.
--->
+<!-- Why this change. Link the issue if one exists. -->
+
+### Tier
+
+- [ ] 2 — Infrastructure
+- [ ] 3 — Block-space policy
+- [ ] Other (explain; not a savings-gated consensus change)
+
+### Savings admission (Phase 0 optional · Phase 1+ required for `admitted`)
+
+- **proposalRef:**
+- **Estimated lines / required R:**
+- **Lock / PoSD receipt:** <!-- paste or link; leave "n/a (Phase 0)" if none -->
+
+### Agents
+
+Autonomous agents **may** open PRs when a valid lock receipt is attached.
+PRs without rationale, tests, or (when the process is live) a lock may be closed.
+
+### Tests
+
+<!-- Unit / functional tests covering the change. -->
+
+### Checklist
+
+- [ ] I read `doc/tolerant-governance.md` and `doc/tolerant-upstream.md`
+- [ ] Consensus rules are untouched
+- [ ] Tests cover the new behavior

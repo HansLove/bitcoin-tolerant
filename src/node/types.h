@@ -1,4 +1,4 @@
-// Copyright (c) 2010-2021 The Bitcoin Core developers
+// Copyright (c) 2010-present The Bitcoin Core developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -13,12 +13,7 @@
 #ifndef BITCOIN_NODE_TYPES_H
 #define BITCOIN_NODE_TYPES_H
 
-#include <policy/feerate.h>
-#include <policy/policy.h>
-
-#include <cstddef>
-#include <policy/policy.h>
-#include <script/script.h>
+#include <cstdint>
 
 namespace node {
 enum class TransactionError {
@@ -30,59 +25,23 @@ enum class TransactionError {
     MAX_FEE_EXCEEDED,
     MAX_BURN_EXCEEDED,
     INVALID_PACKAGE,
+    PRIVATE_BROADCAST_FULL,
 };
 
-static const bool DEFAULT_PRINT_MODIFIED_FEE = false;
-
-struct BlockCreateOptions {
-    /**
-     * Set false to omit mempool transactions
-     */
-    bool use_mempool{true};
-    /**
-     * The default reserved size for the fixed-size block header,
-     * transaction count and coinbase transaction.
-     */
-    size_t block_reserved_size{DEFAULT_BLOCK_RESERVED_SIZE};
-    /**
-     * The default reserved weight for the fixed-size block header,
-     * transaction count and coinbase transaction.
-     */
-    size_t block_reserved_weight{DEFAULT_BLOCK_RESERVED_WEIGHT};
-    /**
-     * The maximum additional sigops which the pool will add in coinbase
-     * transaction outputs.
-     */
-    size_t coinbase_output_max_additional_sigops{400};
-    /**
-     * Script to put in the coinbase transaction. The default is an
-     * anyone-can-spend dummy.
-     *
-     * Should only be used for tests, when the default doesn't suffice.
-     *
-     * Note that higher level code like the getblocktemplate RPC may omit the
-     * coinbase transaction entirely. It's instead constructed by pool software
-     * using fields like coinbasevalue, coinbaseaux and default_witness_commitment.
-     * This software typically also controls the payout outputs, even for solo
-     * mining.
-     *
-     * The size and sigops are not checked against
-     * coinbase_max_additional_weight and coinbase_output_max_additional_sigops.
-     */
-    CScript coinbase_output_script{CScript() << OP_TRUE};
-
-    // Configuration parameters for the block size
-    size_t nBlockMaxWeight{DEFAULT_BLOCK_MAX_WEIGHT};
-    size_t nBlockMaxSize{DEFAULT_BLOCK_MAX_SIZE};
-    CFeeRate blockMinFeeRate{DEFAULT_BLOCK_MIN_TX_FEE};
-    // Whether to call TestBlockValidity() at the end of CreateNewBlock().
-    bool test_block_validity{true};
-    bool print_modified_fee{DEFAULT_PRINT_MODIFIED_FEE};
-
-    BlockCreateOptions Clamped() const;
-
-    friend bool operator==(const BlockCreateOptions& a, const BlockCreateOptions& b) noexcept = default;
+/**
+ * How to broadcast a local transaction.
+ * Used to influence `BroadcastTransaction()` and its callers.
+ */
+enum class TxBroadcast : uint8_t {
+    /// Add the transaction to the mempool and broadcast to all peers for which tx relay is enabled.
+    MEMPOOL_AND_BROADCAST_TO_ALL,
+    /// Add the transaction to the mempool, but don't broadcast to anybody.
+    MEMPOOL_NO_BROADCAST,
+    /// Omit the mempool and directly send the transaction via a few dedicated connections to
+    /// peers on privacy networks.
+    NO_MEMPOOL_PRIVATE_BROADCAST,
 };
+
 } // namespace node
 
 #endif // BITCOIN_NODE_TYPES_H

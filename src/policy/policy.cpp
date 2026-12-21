@@ -1,5 +1,5 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
-// Copyright (c) 2009-2022 The Bitcoin Core developers
+// Copyright (c) 2009-present The Bitcoin Core developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -11,23 +11,18 @@
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
 #include <consensus/validation.h>
-#include <kernel/mempool_options.h>
 #include <policy/feerate.h>
-#include <policy/settings.h>
 #include <primitives/transaction.h>
 #include <script/interpreter.h>
 #include <script/script.h>
 #include <script/solver.h>
 #include <serialize.h>
 #include <span.h>
+#include <tinyformat.h>
 
 #include <algorithm>
 #include <cstddef>
-#include <limits>
-#include <utility>
 #include <vector>
-
-unsigned int g_script_size_policy_limit{DEFAULT_SCRIPT_SIZE_POLICY_LIMIT};
 
 CAmount GetDustThreshold(const CTxOut& txout, const CFeeRate& dustRelayFeeIn)
 {
@@ -48,7 +43,7 @@ CAmount GetDustThreshold(const CTxOut& txout, const CFeeRate& dustRelayFeeIn)
     if (txout.scriptPubKey.IsUnspendable())
         return 0;
 
-    size_t nSize = GetSerializeSize(txout);
+    uint64_t nSize{GetSerializeSize(txout)};
     int witnessversion = 0;
     std::vector<unsigned char> witnessprogram;
 
@@ -82,11 +77,7 @@ std::vector<uint32_t> GetDust(const CTransaction& tx, CFeeRate dust_relay_rate)
     return dust_outputs;
 }
 
-/**
- * Note this must assign whichType even if returning false, in case
- * IsStandardTx ignores the "scriptpubkey" rejection.
- */
-bool IsStandard(const CScript& scriptPubKey, const std::optional<unsigned>& max_datacarrier_bytes, TxoutType& whichType)
+bool IsStandard(const CScript& scriptPubKey, TxoutType& whichType)
 {
     std::vector<std::vector<unsigned char> > vSolutions;
     whichType = Solver(scriptPubKey, vSolutions);
@@ -101,36 +92,16 @@ bool IsStandard(const CScript& scriptPubKey, const std::optional<unsigned>& max_
             return false;
         if (m < 1 || m > n)
             return false;
-    } else if (whichType == TxoutType::NULL_DATA) {
-        if (!max_datacarrier_bytes || scriptPubKey.size() > *max_datacarrier_bytes) {
-            return false;
-        }
     }
 
     return true;
 }
 
-static inline bool MaybeReject_(std::string& out_reason, const std::string& reason, const std::string& reason_prefix, const ignore_rejects_type& ignore_rejects) {
-    if (ignore_rejects.count(reason_prefix + reason)) {
-        return false;
-    }
-
-    out_reason = reason_prefix + reason;
-    return true;
-}
-
-#define MaybeReject(reason)  do {  \
-    if (MaybeReject_(out_reason, reason, reason_prefix, ignore_rejects)) {  \
-        return false;  \
-    }  \
-} while(0)
-
-bool IsStandardTx(const CTransaction& tx, const kernel::MemPoolOptions& opts, std::string& out_reason, const ignore_rejects_type& ignore_rejects)
+bool IsStandardTx(const CTransaction& tx, const std::optional<unsigned>& max_datacarrier_bytes, bool permit_bare_multisig, const CFeeRate& dust_relay_fee, std::string& reason)
 {
-    const std::string reason_prefix;
-
-    if (tx.version > TX_MAX_STANDARD_VERSION || tx.version < 1) {
-        MaybeReject("version");
+    if (tx.version > TX_MAX_STANDARD_VERSION || tx.version < TX_MIN_STANDARD_VERSION) {
+        reason = "version";
+        return false;
     }
 
     // Extremely large transactions with lots of inputs can cost the network
@@ -139,11 +110,8 @@ bool IsStandardTx(const CTransaction& tx, const kernel::MemPoolOptions& opts, st
     // to MAX_STANDARD_TX_WEIGHT mitigates CPU exhaustion attacks.
     unsigned int sz = GetTransactionWeight(tx);
     if (sz > MAX_STANDARD_TX_WEIGHT) {
-        MaybeReject("tx-size");
-    }
-
-    if (tx.nLockTime == 21 && opts.reject_parasites) {
-        MaybeReject("parasite-cat21");
+        reason = "tx-size";
+        return false;
     }
 
     for (const CTxIn& txin : tx.vin)
@@ -156,84 +124,41 @@ bool IsStandardTx(const CTransaction& tx, const kernel::MemPoolOptions& opts, st
         // some minor future-proofing. That's also enough to spend a
         // 20-of-20 CHECKMULTISIG scriptPubKey, though such a scriptPubKey
         // is not considered standard.
-        if (txin.scriptSig.size() > std::min(MAX_STANDARD_SCRIPTSIG_SIZE, g_script_size_policy_limit)) {
-            MaybeReject("scriptsig-size");
+        if (txin.scriptSig.size() > MAX_STANDARD_SCRIPTSIG_SIZE) {
+            reason = "scriptsig-size";
+            return false;
         }
         if (!txin.scriptSig.IsPushOnly()) {
-            MaybeReject("scriptsig-not-pushonly");
+            reason = "scriptsig-not-pushonly";
+            return false;
         }
     }
 
-    unsigned int nDataOut = 0;
-    unsigned int n_dust{0};
-    unsigned int n_monetary{0};
+    unsigned int datacarrier_bytes_left = max_datacarrier_bytes.value_or(0);
     TxoutType whichType;
-    for (size_t i{tx.vout.size()}; i; ) {
-        const CTxOut& txout = tx.vout[--i];
-
-        if (txout.scriptPubKey.size() > g_script_size_policy_limit) {
-            MaybeReject("scriptpubkey-size");
-        }
-
-        if (!::IsStandard(txout.scriptPubKey, opts.max_datacarrier_bytes, whichType)) {
-            MaybeReject("scriptpubkey");
-        }
-
-        if (whichType == TxoutType::WITNESS_UNKNOWN && !opts.acceptunknownwitness) {
-            MaybeReject("scriptpubkey-unknown-witnessversion");
-        }
-
-        if (whichType == TxoutType::ANCHOR && !opts.permitephemeral_anchor) {
-            MaybeReject("anchor");
-        }
-
-        if (IsDust(txout, opts.dust_relay_feerate)) {
-            if (whichType != TxoutType::ANCHOR && !opts.permitephemeral_send) {
-                MaybeReject("dust-nonanchor");
-            }
-            if (txout.nValue && !opts.permitephemeral_dust) {
-                MaybeReject("dust-nonzero");
-            }
-            ++n_dust;
-        } else if (whichType != TxoutType::NULL_DATA) {
-            ++n_monetary;
+    for (const CTxOut& txout : tx.vout) {
+        if (!::IsStandard(txout.scriptPubKey, whichType)) {
+            reason = "scriptpubkey";
+            return false;
         }
 
         if (whichType == TxoutType::NULL_DATA) {
-            if (txout.scriptPubKey.size() > 2 && txout.scriptPubKey[1] == OP_13 && opts.reject_tokens) {
-                MaybeReject("tokens-runes");
+            unsigned int size = txout.scriptPubKey.size();
+            if (size > datacarrier_bytes_left) {
+                reason = "datacarrier";
+                return false;
             }
-            nDataOut++;
-            continue;
-        }
-        else if ((whichType == TxoutType::PUBKEY) && (!opts.permit_bare_pubkey)) {
-            MaybeReject("bare-pubkey");
-        }
-        else if ((whichType == TxoutType::MULTISIG) && (!opts.permit_bare_multisig)) {
-            MaybeReject("bare-multisig");
-        }
-        else if (whichType == TxoutType::WITNESS_V0_SCRIPTHASH && opts.reject_tokens && txout.scriptPubKey.IsOLGA(tx.vout.size() - i))  {
-            MaybeReject("tokens-olga");
+            datacarrier_bytes_left -= size;
+        } else if ((whichType == TxoutType::MULTISIG) && (!permit_bare_multisig)) {
+            reason = "bare-multisig";
+            return false;
         }
     }
 
     // Only MAX_DUST_OUTPUTS_PER_TX dust is permitted(on otherwise valid ephemeral dust)
-    if (n_dust > MAX_DUST_OUTPUTS_PER_TX) {
-        MaybeReject("dust");
-    }
-
-    // only one OP_RETURN txout is permitted
-    if (nDataOut > 1) {
-        MaybeReject("multi-op-return");
-    }
-
-    if (!n_monetary) {
-        if (nDataOut && !opts.permitbaredatacarrier) {
-            MaybeReject("bare-datacarrier");
-        }
-        if ((!nDataOut) && !opts.permitbareanchor) {
-            MaybeReject("bare-anchor");
-        }
+    if (GetDust(tx, dust_relay_fee).size() > MAX_DUST_OUTPUTS_PER_TX) {
+        reason = "dust";
+        return false;
     }
 
     return true;
@@ -242,7 +167,7 @@ bool IsStandardTx(const CTransaction& tx, const kernel::MemPoolOptions& opts, st
 /**
  * Check the total number of non-witness sigops across the whole transaction, as per BIP54.
  */
-static bool CheckSigopsBIP54(const CTransaction& tx, const CCoinsViewCache& inputs, const kernel::MemPoolOptions& opts)
+static bool CheckSigopsBIP54(const CTransaction& tx, const CCoinsViewCache& inputs)
 {
     Assert(!tx.IsCoinBase());
 
@@ -260,7 +185,7 @@ static bool CheckSigopsBIP54(const CTransaction& tx, const CCoinsViewCache& inpu
         sigops += txin.scriptSig.GetSigOpCount(/*fAccurate=*/true);
         sigops += prev_txo.scriptPubKey.GetSigOpCount(txin.scriptSig);
 
-        if (sigops > opts.maxtxlegacysigops) {
+        if (sigops > MAX_TX_LEGACY_SIGOPS) {
             return false;
         }
     }
@@ -269,87 +194,75 @@ static bool CheckSigopsBIP54(const CTransaction& tx, const CCoinsViewCache& inpu
 }
 
 /**
- * Check transaction inputs to mitigate two
- * potential denial-of-service attacks:
+ * Check transaction inputs.
  *
- * 1. scriptSigs with extra data stuffed into them,
- *    not consumed by scriptPubKey (or P2SH script)
- * 2. P2SH scripts with a crazy number of expensive
- *    CHECKSIG/CHECKMULTISIG operations
- *
- * Why bother? To avoid denial-of-service attacks; an attacker
- * can submit a standard HASH... OP_EQUAL transaction,
- * which will get accepted into blocks. The redemption
- * script can be anything; an attacker could use a very
- * expensive-to-check-upon-redemption script like:
- *   DUP CHECKSIG DROP ... repeated 100 times... OP_1
+ * This does three things:
+ *  * Prevents mempool acceptance of spends of future
+ *    segwit versions we don't know how to validate
+ *  * Mitigates a potential denial-of-service attack with
+ *    P2SH scripts with a crazy number of expensive
+ *    CHECKSIG/CHECKMULTISIG operations.
+ *  * Prevents spends of unknown/irregular scriptPubKeys,
+ *    which mitigates potential denial-of-service attacks
+ *    involving expensive scripts and helps reserve them
+ *    as potential new upgrade hooks.
  *
  * Note that only the non-witness portion of the transaction is checked here.
  *
  * We also check the total number of non-witness sigops across the whole transaction, as per BIP54.
  */
-bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs, const kernel::MemPoolOptions& opts, const std::string& reason_prefix, std::string& out_reason, const ignore_rejects_type& ignore_rejects)
+TxValidationState ValidateInputsStandardness(const CTransaction& tx, const CCoinsViewCache& mapInputs)
 {
+    TxValidationState state;
     if (tx.IsCoinBase()) {
-        return true; // Coinbases don't use vin normally
+        return state; // Coinbases don't use vin normally
     }
 
-    if (!CheckSigopsBIP54(tx, mapInputs, opts)) {
-        MaybeReject("sigops-toomany-overall");
+    if (!CheckSigopsBIP54(tx, mapInputs)) {
+        state.Invalid(TxValidationResult::TX_INPUTS_NOT_STANDARD, "bad-txns-nonstandard-inputs", "non-witness sigops exceed bip54 limit");
+        return state;
     }
 
     for (unsigned int i = 0; i < tx.vin.size(); i++) {
         const CTxOut& prev = mapInputs.AccessCoin(tx.vin[i].prevout).out;
 
-        if (prev.scriptPubKey.size() > g_script_size_policy_limit) {
-            MaybeReject("script-size");
-        }
-
         std::vector<std::vector<unsigned char> > vSolutions;
         TxoutType whichType = Solver(prev.scriptPubKey, vSolutions);
         if (whichType == TxoutType::NONSTANDARD) {
-            MaybeReject("script-unknown");
+            state.Invalid(TxValidationResult::TX_INPUTS_NOT_STANDARD, "bad-txns-nonstandard-inputs", strprintf("input %u script unknown", i));
+            return state;
         } else if (whichType == TxoutType::WITNESS_UNKNOWN) {
             // WITNESS_UNKNOWN failures are typically also caught with a policy
             // flag in the script interpreter, but it can be helpful to catch
             // this type of NONSTANDARD transaction earlier in transaction
             // validation.
-            MaybeReject("witness-unknown");
+            state.Invalid(TxValidationResult::TX_INPUTS_NOT_STANDARD, "bad-txns-nonstandard-inputs", strprintf("input %u witness program is undefined", i));
+            return state;
         } else if (whichType == TxoutType::SCRIPTHASH) {
-            if (!tx.vin[i].scriptSig.IsPushOnly()) {
-                // The only way we got this far, is if the user ignored scriptsig-not-pushonly.
-                // However, this case is invalid, and will be caught later on.
-                // But for now, we don't want to run the [possibly expensive] script here.
-                continue;
-            }
             std::vector<std::vector<unsigned char> > stack;
+            ScriptError serror;
             // convert the scriptSig into a stack, so we can inspect the redeemScript
-            if (!EvalScript(stack, tx.vin[i].scriptSig, SCRIPT_VERIFY_NONE, BaseSignatureChecker(), SigVersion::BASE))
-            {
-                // This case is also invalid or a bug
-                out_reason = reason_prefix + "scriptsig-failure";
-                return false;
+            if (!EvalScript(stack, tx.vin[i].scriptSig, SCRIPT_VERIFY_NONE, BaseSignatureChecker(), SigVersion::BASE, &serror)) {
+                state.Invalid(TxValidationResult::TX_INPUTS_NOT_STANDARD, "bad-txns-nonstandard-inputs", strprintf("p2sh scriptsig malformed (input %u: %s)", i, ScriptErrorString(serror)));
+                return state;
             }
-            if (stack.empty())
-            {
-                // Also invalid
-                out_reason = reason_prefix + "scriptcheck-missing";
-                return false;
+            if (stack.empty()) {
+                state.Invalid(TxValidationResult::TX_INPUTS_NOT_STANDARD, "bad-txns-nonstandard-inputs", strprintf("input %u P2SH redeemscript missing", i));
+                return state;
             }
             CScript subscript(stack.back().begin(), stack.back().end());
-            if (subscript.size() > g_script_size_policy_limit) {
-                MaybeReject("scriptcheck-size");
-            }
-            if (subscript.GetSigOpCount(true) > MAX_P2SH_SIGOPS) {
-                MaybeReject("scriptcheck-sigops");
+            unsigned int sigop_count = subscript.GetSigOpCount(true);
+            if (sigop_count > MAX_P2SH_SIGOPS) {
+                state.Invalid(TxValidationResult::TX_INPUTS_NOT_STANDARD, "bad-txns-nonstandard-inputs", strprintf("p2sh redeemscript sigops exceed limit (input %u: %u > %u)", i, sigop_count, MAX_P2SH_SIGOPS));
+                return state;
             }
         }
     }
 
-    return true;
+    return state;
 }
 
-bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs, const std::string& reason_prefix, std::string& out_reason, const ignore_rejects_type& ignore_rejects)
+bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
 {
     if (tx.IsCoinBase())
         return true; // Coinbases are skipped
@@ -368,7 +281,7 @@ bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs,
 
         // witness stuffing detected
         if (prevScript.IsPayToAnchor()) {
-            MaybeReject("anchor-not-empty");
+            return false;
         }
 
         bool p2sh = false;
@@ -378,15 +291,9 @@ bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs,
             // into a stack. We do not check IsPushOnly nor compare the hash as these will be done later anyway.
             // If the check fails at this stage, we know that this txid must be a bad one.
             if (!EvalScript(stack, tx.vin[i].scriptSig, SCRIPT_VERIFY_NONE, BaseSignatureChecker(), SigVersion::BASE))
-            {
-                out_reason = reason_prefix + "scriptsig-failure";
                 return false;
-            }
             if (stack.empty())
-            {
-                out_reason = reason_prefix + "scriptcheck-missing";
                 return false;
-            }
             prevScript = CScript(stack.back().begin(), stack.back().end());
             p2sh = true;
         }
@@ -396,25 +303,18 @@ bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs,
 
         // Non-witness program must not be associated with any witness
         if (!prevScript.IsWitnessProgram(witnessversion, witnessprogram))
-        {
-            out_reason = reason_prefix + "nonwitness-input";
             return false;
-        }
-
-        if (GetSerializeSize(tx.vin[i].scriptWitness.stack) > g_script_size_policy_limit) {
-            MaybeReject("witness-size");
-        }
 
         // Check P2WSH standard limits
         if (witnessversion == 0 && witnessprogram.size() == WITNESS_V0_SCRIPTHASH_SIZE) {
             if (tx.vin[i].scriptWitness.stack.back().size() > MAX_STANDARD_P2WSH_SCRIPT_SIZE)
-                MaybeReject("script-size");
+                return false;
             size_t sizeWitnessStack = tx.vin[i].scriptWitness.stack.size() - 1;
             if (sizeWitnessStack > MAX_STANDARD_P2WSH_STACK_ITEMS)
-                MaybeReject("stackitem-count");
+                return false;
             for (unsigned int j = 0; j < sizeWitnessStack; j++) {
                 if (tx.vin[i].scriptWitness.stack[j].size() > MAX_STANDARD_P2WSH_STACK_ITEM_SIZE)
-                    MaybeReject("stackitem-size");
+                    return false;
             }
         }
 
@@ -423,31 +323,20 @@ bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs,
         // - No annexes
         if (witnessversion == 1 && witnessprogram.size() == WITNESS_V1_TAPROOT_SIZE && !p2sh) {
             // Taproot spend (non-P2SH-wrapped, version 1, witness program size 32; see BIP 341)
-            Span stack{tx.vin[i].scriptWitness.stack};
+            std::span stack{tx.vin[i].scriptWitness.stack};
             if (stack.size() >= 2 && !stack.back().empty() && stack.back()[0] == ANNEX_TAG) {
                 // Annexes are nonstandard as long as no semantics are defined for them.
-                MaybeReject("taproot-annex");
-                // If reject reason is ignored, continue as if the annex wasn't there.
-                SpanPopBack(stack);
+                return false;
             }
             if (stack.size() >= 2) {
                 // Script path spend (2 or more stack elements after removing optional annex)
                 const auto& control_block = SpanPopBack(stack);
                 SpanPopBack(stack); // Ignore script
-                if (control_block.empty()) {
-                    // Empty control block is invalid
-                    out_reason = reason_prefix + "taproot-control-missing";
-                    return false;
-                }
+                if (control_block.empty()) return false; // Empty control block is invalid
                 if ((control_block[0] & TAPROOT_LEAF_MASK) == TAPROOT_LEAF_TAPSCRIPT) {
                     // Leaf version 0xc0 (aka Tapscript, see BIP 342)
-                    if (!ignore_rejects.count(reason_prefix + "taproot-stackitem-size")) {
                     for (const auto& item : stack) {
-                            if (item.size() > MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE) {
-                                out_reason = reason_prefix + "taproot-stackitem-size";
-                                return false;
-                            }
-                        }
+                        if (item.size() > MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE) return false;
                     }
                 }
             } else if (stack.size() == 1) {
@@ -455,7 +344,6 @@ bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs,
                 // (no policy rules apply)
             } else {
                 // 0 stack elements; this is already invalid by consensus rules
-                out_reason = reason_prefix + "taproot-witness-missing";
                 return false;
             }
         }
@@ -480,7 +368,7 @@ bool SpendsNonAnchorWitnessProg(const CTransaction& tx, const CCoinsViewCache& p
         }
 
         // For P2SH extract the redeem script and check if it spends a non-Taproot witness program. Note
-        // this is fine to call EvalScript (as done in AreInputsStandard/IsWitnessStandard) because this
+        // this is fine to call EvalScript (as done in ValidateInputsStandardness/IsWitnessStandard) because this
         // function is only ever called after IsStandardTx, which checks the scriptsig is pushonly.
         if (prev_spk.IsPayToScriptHash()) {
             // If EvalScript fails or results in an empty stack, the transaction is invalid by consensus.
@@ -499,9 +387,14 @@ bool SpendsNonAnchorWitnessProg(const CTransaction& tx, const CCoinsViewCache& p
     return false;
 }
 
+int64_t GetSigOpsAdjustedWeight(int64_t weight, int64_t sigop_cost, unsigned int bytes_per_sigop)
+{
+    return std::max(weight, sigop_cost * bytes_per_sigop);
+}
+
 int64_t GetVirtualTransactionSize(int64_t nWeight, int64_t nSigOpCost, unsigned int bytes_per_sigop)
 {
-    return (std::max(nWeight, nSigOpCost * bytes_per_sigop) + WITNESS_SCALE_FACTOR - 1) / WITNESS_SCALE_FACTOR;
+    return (GetSigOpsAdjustedWeight(nWeight, nSigOpCost, bytes_per_sigop) + WITNESS_SCALE_FACTOR - 1) / WITNESS_SCALE_FACTOR;
 }
 
 int64_t GetVirtualTransactionSize(const CTransaction& tx, int64_t nSigOpCost, unsigned int bytes_per_sigop)
@@ -512,98 +405,4 @@ int64_t GetVirtualTransactionSize(const CTransaction& tx, int64_t nSigOpCost, un
 int64_t GetVirtualTransactionInputSize(const CTxIn& txin, int64_t nSigOpCost, unsigned int bytes_per_sigop)
 {
     return GetVirtualTransactionSize(GetTransactionInputWeight(txin), nSigOpCost, bytes_per_sigop);
-}
-
-std::pair<CScript, unsigned int> GetScriptForTransactionInput(CScript prevScript, const CTxIn& txin)
-{
-    bool p2sh = false;
-    if (prevScript.IsPayToScriptHash()) {
-        std::vector <std::vector<unsigned char> > stack;
-        if (!EvalScript(stack, txin.scriptSig, SCRIPT_VERIFY_NONE, BaseSignatureChecker(), SigVersion::BASE)) {
-            return std::make_pair(CScript(), 0);
-        }
-        if (stack.empty()) {
-            return std::make_pair(CScript(), 0);
-        }
-        prevScript = CScript(stack.back().begin(), stack.back().end());
-        p2sh = true;
-    }
-
-    int witnessversion = 0;
-    std::vector<unsigned char> witnessprogram;
-
-    if (!prevScript.IsWitnessProgram(witnessversion, witnessprogram)) {
-        // For P2SH, scriptSig is always push-only, so the actual script is only the last stack item
-        // For non-P2SH, prevScript is likely the real script, but not part of this transaction, and scriptSig could very well be executable, so return the latter instead
-        return std::make_pair(p2sh ? prevScript : txin.scriptSig, WITNESS_SCALE_FACTOR);
-    }
-
-    Span stack{txin.scriptWitness.stack};
-
-    if (witnessversion == 0 && witnessprogram.size() == WITNESS_V0_SCRIPTHASH_SIZE) {
-        if (stack.empty()) return std::make_pair(CScript(), 0);  // invalid
-        auto& script_data = stack.back();
-        prevScript = CScript(script_data.begin(), script_data.end());
-        return std::make_pair(prevScript, 1);
-    }
-
-    if (witnessversion == 1 && witnessprogram.size() == WITNESS_V1_TAPROOT_SIZE && !p2sh) {
-        if (stack.size() >= 2 && !stack.back().empty() && stack.back()[0] == ANNEX_TAG) {
-            SpanPopBack(stack);
-        }
-        if (stack.size() >= 2) {
-            SpanPopBack(stack);  // Ignore control block
-            prevScript = CScript(stack.back().begin(), stack.back().end());
-            return std::make_pair(prevScript, 1);
-        }
-    }
-
-    return std::make_pair(CScript(), 0);
-}
-
-std::pair<size_t, size_t> DatacarrierBytes(const CTransaction& tx, const CCoinsViewCache& view)
-{
-    std::pair<size_t, size_t> ret{0, 0};
-
-    for (const CTxIn& txin : tx.vin) {
-        const CTxOut &utxo = view.AccessCoin(txin.prevout).out;
-        auto[script, consensus_weight_per_byte] = GetScriptForTransactionInput(utxo.scriptPubKey, txin);
-        const auto dcb = script.DatacarrierBytes(0, &txin.scriptWitness);
-        ret.first += dcb.first;
-        ret.second += dcb.second;
-    }
-    for (size_t i{tx.vout.size()}; i; ) {
-        const CTxOut& txout = tx.vout[--i];
-        const auto dcb = txout.scriptPubKey.DatacarrierBytes(tx.vout.size() - i);
-        ret.first += dcb.first;
-        ret.second += dcb.second;
-    }
-
-    return ret;
-}
-
-int32_t CalculateExtraTxWeight(const CTransaction& tx, const CCoinsViewCache& view, const unsigned int weight_per_data_byte)
-{
-    int64_t mod_weight{0};
-
-    // Add in any extra weight for data bytes
-    if (weight_per_data_byte > 1) {
-        for (const CTxIn& txin : tx.vin) {
-            const CTxOut &utxo = view.AccessCoin(txin.prevout).out;
-            auto[script, consensus_weight_per_byte] = GetScriptForTransactionInput(utxo.scriptPubKey, txin);
-            if (weight_per_data_byte > consensus_weight_per_byte) {
-                const auto dcb = script.DatacarrierBytes(0, &txin.scriptWitness);
-                mod_weight += int64_t(dcb.first + dcb.second) * (weight_per_data_byte - consensus_weight_per_byte);
-            }
-        }
-        if (weight_per_data_byte > WITNESS_SCALE_FACTOR) {
-            for (size_t i{tx.vout.size()}; i; ) {
-                const CTxOut& txout = tx.vout[--i];
-                const auto dcb = txout.scriptPubKey.DatacarrierBytes(tx.vout.size() - i);
-                mod_weight += int64_t(dcb.first + dcb.second) * (weight_per_data_byte - WITNESS_SCALE_FACTOR);
-            }
-        }
-    }
-
-    return int32_t(std::min(mod_weight, int64_t{std::numeric_limits<int32_t>::max()}));
 }

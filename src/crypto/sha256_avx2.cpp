@@ -1,20 +1,14 @@
-// Copyright (c) 2017-2019 The Bitcoin Core developers
+// Copyright (c) 2017-present The Bitcoin Core developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #ifdef ENABLE_AVX2
 
-#include <stdint.h>
+#include <cstdint>
 #include <immintrin.h>
 
 #include <attributes.h>
 #include <crypto/common.h>
-
-#if defined(__clang__)
-#pragma clang attribute push(__attribute__((__target__("avx,avx2"))), apply_to = function)
-#elif defined(__GNUC__)
-#pragma GCC target ("avx,avx2")
-#endif
 
 namespace sha256d64_avx2 {
 namespace {
@@ -331,9 +325,5 @@ void Transform_8way(unsigned char* out, const unsigned char* in)
 }
 
 }
-
-#if defined(__clang__)
-#pragma clang attribute pop
-#endif
 
 #endif

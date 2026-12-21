@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright (c) 2019-2022 The Bitcoin Core developers
+# Copyright (c) 2019-present The Bitcoin Core developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test the generation of UTXO snapshots using `dumptxoutset`.
@@ -12,8 +12,6 @@ from test_framework.util import (
     assert_raises_rpc_error,
     sha256sum_file,
 )
-import hashlib
-import os
 
 
 class DumptxoutsetTest(BitcoinTestFramework):
@@ -21,41 +19,46 @@ class DumptxoutsetTest(BitcoinTestFramework):
         self.setup_clean_chain = True
         self.num_nodes = 1
 
-    def check_expected_network(self, node, active):
-        rev_file = node.blocks_path / "rev00000.dat"
-        bogus_file = node.blocks_path / "bogus.dat"
-        rev_file.rename(bogus_file)
-        assert_raises_rpc_error(
-            -1, 'Could not roll back to requested height.', node.dumptxoutset, 'utxos.dat', rollback=99)
-        assert_equal(node.getnetworkinfo()['networkactive'], active)
-
-        # Cleanup
-        bogus_file.rename(rev_file)
-
-    @staticmethod
-    def check_output_file(path, is_human_readable, expected_digest):
-        with open(str(path), 'rb') as f:
-            content = f.read()
-
-            if is_human_readable:
-                # Normalise platform EOL to \n, while making sure any stray \n becomes a literal backslash+n to avoid a false positive
-                # This ensures the platform EOL and only the platform EOL produces the expected hash
-                linesep = os.linesep.encode('utf8')
-                content = b'\n'.join(line.replace(b'\n', b'\\n') for line in content.split(linesep))
-
-            digest = hashlib.sha256(content).hexdigest()
-            # UTXO snapshot hash should be deterministic based on mocked time.
-            assert_equal(digest, expected_digest)
-
-    def test_dump_file(self, testname, params, expected_digest):
+    def test_dumptxoutset_with_fork(self):
         node = self.nodes[0]
+        tip = node.getbestblockhash()
+        target_height = node.getblockcount() - 10
+        target_hash = node.getblockhash(target_height)
 
-        self.log.info(testname)
-        filename = testname + '_txoutset.dat'
-        is_human_readable = not params.get('format') is None
+        # Create a fork of two blocks at the target height
+        invalid_block = node.getblockhash(target_height + 1)
+        node.invalidateblock(invalid_block)
+        # Reset mocktime to not regenerate the same blockhash
+        node.setmocktime(0)
+        self.generate(node, 2)
 
-        out = node.dumptxoutset(path=filename, type="latest", **params)
-        expected_path = node.chain_path / filename
+        # Move back on to actual main chain
+        node.reconsiderblock(invalid_block)
+        self.wait_until(lambda: node.getbestblockhash() == tip)
+
+        # Use dumptxoutset at the forked height
+        out = node.dumptxoutset("txoutset_fork.dat", "rollback", {"rollback": target_height})
+
+        # Verify the snapshot was created at the target height and not the fork tip
+        assert_equal(out['base_height'], target_height)
+        assert_equal(out['base_hash'], target_hash)
+
+        # Cover the same case as above with an in-memory database
+        out_mem = node.dumptxoutset("txoutset_fork_mem.dat", "rollback", {"rollback": target_height, "in_memory": True})
+        assert_equal(out_mem['base_height'], target_height)
+        assert_equal(out_mem['base_hash'], target_hash)
+
+
+    def run_test(self):
+        """Test a trivial usage of the dumptxoutset RPC command."""
+        node = self.nodes[0]
+        mocktime = node.getblockheader(node.getblockhash(0))['time'] + 1
+        node.setmocktime(mocktime)
+        self.generate(node, COINBASE_MATURITY)
+
+        FILENAME = 'txoutset.dat'
+        out = node.dumptxoutset(FILENAME, "latest")
+        expected_path = node.chain_path / FILENAME
 
         assert expected_path.is_file()
 
@@ -65,28 +68,20 @@ class DumptxoutsetTest(BitcoinTestFramework):
         # Blockhash should be deterministic based on mocked time.
         assert_equal(
             out['base_hash'],
-            '09abf0e7b510f61ca6cf33bab104e9ee99b3528b371d27a2d4b39abb800fba7e')
+            '220aee93f0f5409631f35488898258f0930952bd620063cb4d7d87f7c28a8f50')
 
-        self.check_output_file(expected_path, is_human_readable, expected_digest)
-
-        if {'format'} == set(params) - {'show_header', 'separator'}:
-            # Test backward compatibility
-            def test_dump_file_compat(*a, **ka):
-                os.replace(expected_path, node.chain_path / (filename + ".old"))
-                out2 = node.dumptxoutset(filename, *a, **ka)
-                assert_equal(out, out2)
-                self.check_output_file(expected_path, is_human_readable, expected_digest)
-            test_dump_file_compat(params.get('format'), params.get('show_header'), params.get('separator'))
-            test_dump_file_compat(params.get('format'), params.get('show_header'), separator=params.get('separator'))
-            test_dump_file_compat(params.get('format'), show_header=params.get('show_header'), separator=params.get('separator'))
+        # UTXO snapshot hash should be deterministic based on mocked time.
+        assert_equal(
+            sha256sum_file(str(expected_path)).hex(),
+            'e8c59b1bc1f19061c67eb7a392f4ea17eea83af58646ea2909e270546699c36c')
 
         assert_equal(
-            out['txoutset_hash'], 'a0b7baa3bf5ccbd3279728f230d7ca0c44a76e9923fca8f32dbfd08d65ea496a')
+            out['txoutset_hash'], '771d773b5c27b6f35f598ce764652a2cf28fbc268341eb1827844e416c629c7d')
         assert_equal(out['nchaintx'], 101)
 
-        self.log.info("Test that a path to an existing or invalid file will fail")
+        # Specifying a path to an existing or invalid file will fail.
         assert_raises_rpc_error(
-            -8, '{} already exists'.format(filename),  node.dumptxoutset, filename, "latest")
+            -8, '{} already exists'.format(FILENAME),  node.dumptxoutset, FILENAME, "latest")
         invalid_path = node.datadir_path / "invalid" / "path"
         assert_raises_rpc_error(
             -8, "Couldn't open file {}.incomplete for writing".format(invalid_path), node.dumptxoutset, invalid_path, "latest")
@@ -95,51 +90,9 @@ class DumptxoutsetTest(BitcoinTestFramework):
         assert_raises_rpc_error(
             -8, 'Invalid snapshot type "bogus" specified. Please specify "rollback" or "latest"', node.dumptxoutset, 'utxos.dat', "bogus")
 
-        self.log.info("Test that dumptxoutset failure does not leave the network activity suspended when it was on previously")
-        self.check_expected_network(node, True)
+        self.log.info("Testing dumptxoutset with chain fork at target height")
+        self.test_dumptxoutset_with_fork()
 
-        self.log.info("Test that dumptxoutset failure leaves the network activity suspended when it was off")
-        node.setnetworkactive(False)
-        self.check_expected_network(node, False)
-        node.setnetworkactive(True)
-
-        if params.get('format') == ():
-            with open(expected_path, 'r', encoding='utf-8') as f:
-                content = f.readlines()
-                sep = params.get('separator', ',')
-                if params.get('show_header', True):
-                    assert_equal(content.pop(0).rstrip(),
-                        "#(blockhash 09abf0e7b510f61ca6cf33bab104e9ee99b3528b371d27a2d4b39abb800fba7e ) txid{s}vout{s}value{s}coinbase{s}height{s}scriptPubKey".format(s=sep))
-                assert_equal(content[0].rstrip(),
-                    "b9edce02689692b1cdc3440d03011486a27c46b966248b922cc6e4315e900708{s}0{s}5000000000{s}1{s}78{s}76a9142b4569203694fc997e13f2c0a1383b9e16c77a0d88ac".format(s=sep))
-
-    def run_test(self):
-        """Test a trivial usage of the dumptxoutset RPC command."""
-        node = self.nodes[0]
-        mocktime = node.getblockheader(node.getblockhash(0))['time'] + 1
-        node.setmocktime(mocktime)
-        self.generate(node, COINBASE_MATURITY)
-
-        self.test_dump_file('no_option',           {},
-                            '31fcdd0cf542a4b1dfc13c3c05106620ce48951ef62907dd8e5e8c15a0aa993b')
-        self.test_dump_file('all_data',            {'format': ()},
-                            '50d7bf3ecca8c5daf648aca884b91496386d8269ef001ff95a1db4381d399bfb')
-        self.test_dump_file('partial_data_1',      {'format': ('txid',)},
-                            'f9966db510b46d865a9412da88d17ac2c05c6bfe612ffc7c1b004aec1b508c5c')
-        self.test_dump_file('partial_data_order',  {'format': ('height', 'vout')},
-                            '0ef7e361fde77f5c9f3667b1d8ce4351ec8dc81826937da0dab5631e2aedc5fe')
-        self.test_dump_file('partial_data_double', {'format': ('scriptPubKey', 'scriptPubKey')},
-                            '8bd128d326b971ea37bd28c016aae506e29d23dac578edd849636a8ab2ee31a8')
-        self.test_dump_file('no_header',           {'format': (), 'show_header': False},
-                            'af1f38ee1d1b8bbdc117ab7e8353910dab5ab45f18be27aa4fa7d96ccc96a050')
-        self.test_dump_file('separator',           {'format': (), 'separator': ':'},
-                            '5bee81096e400d1b3bf02de432e0fd4af8f4d9244907dc1c857ec329c5ce4490')
-        self.test_dump_file('all_options',         {'format': (), 'show_header': False, 'separator': ':'},
-                            '5c52c2a9bdb23946eb0f6d088f25ed8f5d9ebc3a3512182287975f1041cdedb4')
-
-        # Other failing tests
-        assert_raises_rpc_error(
-            -8, 'unable to find item \'sample\'',  node.dumptxoutset, path='xxx', type='latest', format=['sample'])
 
 if __name__ == '__main__':
     DumptxoutsetTest(__file__).main()

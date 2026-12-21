@@ -6,7 +6,6 @@
 #include <span.h>
 #include <streams.h>
 #include <util/fs_helpers.h>
-#include <util/ioprio.h>
 #include <util/obfuscation.h>
 
 #include <array>
@@ -19,15 +18,15 @@ AutoFile::AutoFile(std::FILE* file, const Obfuscation& obfuscation) : m_file{fil
     }
 }
 
-std::size_t AutoFile::detail_fread(Span<std::byte> dst)
+std::size_t AutoFile::detail_fread(std::span<std::byte> dst)
 {
     if (!m_file) throw std::ios_base::failure("AutoFile::read: file handle is nullptr");
-    size_t ret = std::fread(dst.data(), 1, dst.size(), m_file);
+    const size_t ret = std::fread(dst.data(), 1, dst.size(), m_file);
     if (m_obfuscation) {
-        if (!m_position.has_value()) throw std::ios_base::failure("AutoFile::read: position unknown");
+        if (!m_position) throw std::ios_base::failure("AutoFile::read: position unknown");
         m_obfuscation(dst.subspan(0, ret), *m_position);
     }
-    if (m_position.has_value()) *m_position += ret;
+    if (m_position) *m_position += ret;
     return ret;
 }
 
@@ -58,7 +57,21 @@ int64_t AutoFile::tell()
     return *m_position;
 }
 
-void AutoFile::read(Span<std::byte> dst)
+int64_t AutoFile::size()
+{
+    if (IsNull()) {
+        throw std::ios_base::failure("AutoFile::size: file handle is nullptr");
+    }
+    // Temporarily save the current position
+    int64_t current_pos = tell();
+    seek(0, SEEK_END);
+    int64_t file_size = tell();
+    // Restore the original position
+    seek(current_pos, SEEK_SET);
+    return file_size;
+}
+
+void AutoFile::read(std::span<std::byte> dst)
 {
     if (detail_fread(dst) != dst.size()) {
         throw std::ios_base::failure(feof() ? "AutoFile::read: end of file" : "AutoFile::read: fread failed");
@@ -79,7 +92,7 @@ void AutoFile::ignore(size_t nSize)
     }
 }
 
-void AutoFile::write(Span<const std::byte> src)
+void AutoFile::write(std::span<const std::byte> src)
 {
     if (!m_file) throw std::ios_base::failure("AutoFile::write: file handle is nullptr");
     if (!m_obfuscation) {
@@ -90,8 +103,8 @@ void AutoFile::write(Span<const std::byte> src)
         if (m_position.has_value()) *m_position += src.size();
     } else {
         std::array<std::byte, 4096> buf;
-        while (src.size() > 0) {
-            auto buf_now{Span{buf}.first(std::min<size_t>(src.size(), buf.size()))};
+        while (src.size()) {
+            auto buf_now{std::span{buf}.first(std::min<size_t>(src.size(), buf.size()))};
             std::copy_n(src.begin(), buf_now.size(), buf_now.begin());
             write_buffer(buf_now);
             src = src.subspan(buf_now.size());
@@ -105,7 +118,7 @@ void AutoFile::write_buffer(std::span<std::byte> src)
     if (m_obfuscation) {
         if (!m_position) throw std::ios_base::failure("AutoFile::write_buffer: obfuscation position unknown");
         m_obfuscation(src, *m_position); // obfuscate in-place
-        }
+    }
     if (std::fwrite(src.data(), 1, src.size(), m_file) != src.size()) {
         throw std::ios_base::failure("AutoFile::write_buffer: write failed");
     }
@@ -116,11 +129,6 @@ void AutoFile::write_buffer(std::span<std::byte> src)
 bool AutoFile::Commit()
 {
     return ::FileCommit(m_file);
-}
-
-void AutoFile::SetIdlePriority()
-{
-    ioprio_set_file_idle(m_file);
 }
 
 bool AutoFile::Truncate(unsigned size)
