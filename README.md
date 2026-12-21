@@ -89,10 +89,14 @@ build/test/functional/feature_tolerant_template.py
 Branches
 --------
 
-| Branch | Base |
-|---|---|
-| `tolerant-core` | Bitcoin Core v30.3 (stable) |
-| `tolerant-core-v32` | Bitcoin Core v32.0 release candidate |
+| Branch | Base | Status |
+|---|---|---|
+| `main` (default) | Bitcoin Core v32.0 release candidate | Latest, for testing |
+| `tolerant-core` | Bitcoin Core v30.3 | Stable |
+| `tolerant-core-v32` | Bitcoin Core v32.0 release candidate | Development of the v32 port |
+
+`main` follows a release candidate. For a node that guards real funds, use the
+stable branch: `git clone -b tolerant-core https://github.com/HansLove/bitcoin-tolerant.git`
 
 Upstream and license
 --------------------
