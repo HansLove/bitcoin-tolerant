@@ -203,7 +203,7 @@ static RPCMethod verifygovlock()
             HelpExampleCli("verifygovlock", "\"2026-10-28-fee-floor\"") +
             HelpExampleRpc("verifygovlock", "\"2026-10-28-fee-floor\"")
         },
-        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
+        [&](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue {
             const std::string proposal_ref = request.params[0].get_str();
             if (proposal_ref.empty() || proposal_ref.size() > 128) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "proposal_ref must be 1..128 characters");

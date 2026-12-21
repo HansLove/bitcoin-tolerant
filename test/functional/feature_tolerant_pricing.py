@@ -77,10 +77,13 @@ class TolerantPricingTest(BitcoinTestFramework):
 
         self.log.info("Reference rate warms up from confirmed blocks, floored at minrelaytxfee")
         self.generate(node, 3, sync_fun=self.no_op)
+        node.syncwithvalidationinterfacequeue()
         info = node.gettolerantpricing()
         assert_equal(info["reliable"], False)
         assert_equal(info["half_life_blocks"], 6)
         self.generate(node, 107, sync_fun=self.no_op)
+        # The chain monitor reads blocks from the validation queue; let it catch up.
+        node.syncwithvalidationinterfacequeue()
         info = node.gettolerantpricing()
         assert_equal(info["reliable"], True)
         assert_equal(info["blocks_observed"], 110)
